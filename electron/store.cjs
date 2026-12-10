@@ -1,6 +1,7 @@
 const { DatabaseSync } = require('node:sqlite');
-const { randomUUID } = require('node:crypto');
-const {defaults:widgetDefaults,validPreferences,withWidgetDefaults}=require('./widgets.cjs');
+const { createHash, randomUUID } = require('node:crypto');
+const {intervalMs}=require('./reminders.cjs');
+const {defaults:widgetDefaults,withWidgetDefaults}=require('./widgets.cjs');
 const {themes}=require('./themes.cjs');
 
 function dateKey(d = new Date()) {
@@ -17,7 +18,7 @@ function matches(task, day) {
     case 'once': return task.date === day;
   }
 }
-const defaults = { name: '', reminder: false, time:'21:00', lastReminder:'', widgets:widgetDefaults, theme:'forest' };
+const defaults = { name: '', reminder: false, nextReminderAt:0, widgets:widgetDefaults, theme:'forest' };
 function openStore(path) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -26,6 +27,9 @@ function openStore(path) {
     CREATE TABLE IF NOT EXISTS records (id TEXT, day TEXT, title TEXT, category TEXT, status TEXT, PRIMARY KEY(id,day));
     CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT);
   `);
+  if (!db.prepare('PRAGMA table_info(records)').all().some(column=>column.name==='completedAt')) {
+    db.exec('ALTER TABLE records ADD COLUMN completedAt TEXT');
+  }
   function transaction(fn) {
     db.exec('BEGIN');
     try { const value = fn(); db.exec('COMMIT'); return value; }
@@ -43,7 +47,7 @@ function openStore(path) {
     return taskDefinitions(rows,day).filter(task=>!task.archived);
   }
   function populate(day, rows, status) {
-    const insert = db.prepare('INSERT OR IGNORE INTO records VALUES(?,?,?,?,?)');
+    const insert = db.prepare('INSERT OR IGNORE INTO records(id,day,title,category,status) VALUES(?,?,?,?,?)');
     for (const task of active(rows,day)) if (matches(task,day)) insert.run(task.id,day,task.title,task.category,status);
   }
   function reconcile(today) {
@@ -80,7 +84,7 @@ function openStore(path) {
     if (task.archived || !matches(task,today)) {
       db.prepare("DELETE FROM records WHERE day=? AND id=? AND status='pending'").run(today,task.id);
     } else {
-      db.prepare("INSERT OR IGNORE INTO records VALUES(?,?,?,?,'pending')").run(task.id,today,task.title,task.category);
+      db.prepare("INSERT OR IGNORE INTO records(id,day,title,category,status) VALUES(?,?,?,?,'pending')").run(task.id,today,task.title,task.category);
       db.prepare("UPDATE records SET title=?,category=? WHERE day=? AND id=? AND status='pending'").run(task.title,task.category,today,task.id);
     }
   }
@@ -97,7 +101,7 @@ function openStore(path) {
             : today;
           const task = sanitizeTask(action.task,previous?.id || randomUUID(),backfillStart,previous);
           if (backfillStart<today) {
-            const insert = db.prepare("INSERT OR IGNORE INTO records VALUES(?,?,?,?,'incomplete')");
+            const insert = db.prepare("INSERT OR IGNORE INTO records(id,day,title,category,status) VALUES(?,?,?,?,'incomplete')");
             for (const cursor=parseDate(backfillStart); dateKey(cursor)<today; cursor.setDate(cursor.getDate()+1)) {
               const day=dateKey(cursor);
               if (matches(task,day)) insert.run(task.id,day,task.title,task.category);
@@ -122,7 +126,8 @@ function openStore(path) {
         }
         case 'status': {
           if (!['pending','completed','incomplete'].includes(action.status) || action.day>today || (action.day<today && action.status==='pending')) throw Error('Invalid status for this date.');
-          const result = db.prepare('UPDATE records SET status=? WHERE id=? AND day=?').run(action.status,action.id,action.day);
+          const completedAt=action.status==='completed' && action.day===today ? new Date().toISOString() : null;
+          const result = db.prepare("UPDATE records SET completedAt=CASE WHEN status='completed' AND ?='completed' THEN completedAt ELSE ? END,status=? WHERE id=? AND day=?").run(action.status,completedAt,action.status,action.id,action.day);
           if (!result.changes) throw Error('Scheduled task was not found.');
           break;
         }
@@ -133,17 +138,18 @@ function openStore(path) {
         }
         case 'widgetPreferences': {
           if (!action.preferences || typeof action.preferences!=='object' || Array.isArray(action.preferences)) throw Error('Invalid widget preferences.');
+          const {enabled,startAtLogin}=action.preferences;
+          if (typeof enabled!=='boolean' || typeof startAtLogin!=='boolean') throw Error('Invalid widget preferences.');
           const widgets=withWidgetDefaults(action.preferences);
-          if (!validPreferences(widgets)) throw Error('Invalid widget preferences.');
           saveSettings({...settings(),widgets});
           break;
         }
         case 'settings': {
-          const {name,reminder,time} = action.settings;
-          if (typeof name!=='string'||typeof reminder!=='boolean'||typeof time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Error('Invalid settings.');
+          const {name,reminder} = action.settings;
+          if (typeof name!=='string'||typeof reminder!=='boolean') throw Error('Invalid settings.');
           const previous=settings();
-          const rescheduled=previous.time!==time || (!previous.reminder && reminder);
-          saveSettings({...previous,name:name.trim().slice(0,60),reminder,time,lastReminder:rescheduled?'':previous.lastReminder});
+          const nextReminderAt=reminder?(previous.reminder?previous.nextReminderAt:Date.now()+intervalMs):0;
+          saveSettings({...previous,name:name.trim().slice(0,60),reminder,nextReminderAt});
           break;
         }
         default: throw Error('Unknown action.');
@@ -151,7 +157,43 @@ function openStore(path) {
       return snapshot(today);
     });
   }
-  return {apply, saveSettings, close:()=>db.close()};
+  function backup() {
+    const data={
+      versions:db.prepare('SELECT * FROM task_versions ORDER BY effective,id').all(),
+      records:db.prepare('SELECT * FROM records ORDER BY day,id').all()
+    };
+    return {data,digest:createHash('sha256').update(JSON.stringify(data)).digest('hex')};
+  }
+  function restore(expected,data) {
+    return transaction(()=>{
+      if(backup().digest!==expected) throw Error('Tasks changed while syncing. Try again.');
+      if(!Array.isArray(data?.versions)||!Array.isArray(data?.records)) throw Error('Invalid workspace backup.');
+      const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
+      const validDay=value=>typeof value==='string'&&dayPattern.test(value)&&dateKey(parseDate(value))===value;
+      const validId=value=>typeof value==='string'&&/^[a-f0-9-]{36}$/i.test(value);
+      const recordIds=new Set();
+      db.exec('DELETE FROM records; DELETE FROM task_versions;');
+      const saveTask=db.prepare('INSERT INTO task_versions(id,effective,data) VALUES(?,?,?)');
+      const saveRecord=db.prepare('INSERT INTO records(id,day,title,category,status,completedAt) VALUES(?,?,?,?,?,?)');
+      for(const version of data.versions){
+        if(!validId(version.id)||!validDay(version.effective)||typeof version.data!=='string') throw Error('Invalid saved task.');
+        const source=JSON.parse(version.data);
+        if(source.id!==version.id||!validDay(source.date)) throw Error('Invalid saved task details.');
+        const task=sanitizeTask(source,version.id,source.date,source);
+        saveTask.run(task.id,version.effective,JSON.stringify(source.archived?{...task,archived:true}:task));
+        recordIds.add(task.id);
+      }
+      for(const record of data.records){
+        if(!recordIds.has(record.id)||!validDay(record.day)||typeof record.title!=='string'||record.title.length>140||
+          !['Learning','Study','Reading','Health','Work','Personal'].includes(record.category)||
+          !['completed','incomplete','pending'].includes(record.status)) throw Error('Invalid saved progress.');
+        const time=typeof record.completedAt==='string'&&Number.isFinite(Date.parse(record.completedAt))?record.completedAt:null;
+        saveRecord.run(record.id,record.day,record.title,record.category,record.status,time);
+      }
+      return backup();
+    });
+  }
+  return {apply, saveSettings, backup, restore, close:()=>db.close()};
 }
 function sanitizeTask(input,id,earliestDate,previous) {
   const title = typeof input?.title==='string' ? input.title.trim().slice(0,140) : '';

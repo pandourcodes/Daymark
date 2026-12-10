@@ -1,34 +1,43 @@
 # Daymark
 
-Daymark is a Windows-first task and consistency tracker. It keeps its SQLite database in Electron's Daymark user-data directory.
+Daymark is a Windows desktop app for recurring tasks and daily consistency. It works offline with a local SQLite database. An optional Supabase account adds private backups, friends, and invite-only challenges.
+
+## Features
+
+- Schedule one-time, daily, weekday, weekend, or custom recurring tasks. Review and correct earlier days without changing the original schedule.
+- Track streaks and completion in monthly and yearly heatmaps. Export monthly reports as PNG images.
+- Open tasks and activity from the My Day desktop widget. Drag an edge or corner to resize it, and choose one of five appearances in Settings.
+- Get a desktop reminder every two hours when today’s tasks are unfinished. Reminders work while Daymark is open or running in the Windows tray.
+- Compare progress with friends in private challenges. Friend Activity is opt-in outside shared active challenges.
 
 ## Run locally
 
-Use Node.js 22.12 or newer (Node 24 recommended).
+Use Node.js 22.12 or newer. Node.js 24 is recommended.
 
 ```powershell
-npm.cmd ci
-npm.cmd test
-npm.cmd run build
-npm.cmd start
+npm ci
+npm test
+npm run build
+npm start
 ```
 
-Run `npm.cmd start -- --smoke-test` to exercise the desktop renderer with an in-memory SQLite database. Rebuild after editing renderer code. The desktop runtime supplies the SQLite bridge. Vite alone serves the frontend without desktop services.
+The app starts with an empty workspace. Create a recurring task under **Tasks & Schedules**, or enable the desktop widget under **Settings → My Day widget**.
 
-The new workspace starts empty. Open **Tasks & Schedules** to create a task, or add one from **Today**. Use **Settings** to set your display name, enable reminders, or choose desktop cards under **Desktop widgets**. Enable the master switch, select the cards you want, and leave **Start at Windows sign-in** checked to load them when you sign in. You can also open these controls from **Widget settings** in the Daymark tray menu. Drag the handle above any desktop card to move it independently. Daymark remembers each card’s position. Under **Desktop widgets**, choose a widget design and adjust **Widget width** and **Checklist height**, then select **Apply widget layout**. The Premium designs section includes After Hours, Telemetry, Tideglass, and Vesper. These designs are available to try.
+Run `npm start -- --smoke-test` after building to exercise Electron, the task workflow, the widget, and reminder delivery with isolated data. Run `npm run dist` to build an unsigned per-user Windows x64 MSI under `release/installer`. Packaging may download Electron and installer tooling.
 
-Choose a palette under **Settings → Appearance**. Graphite and Slate are standard dark themes. **Premium themes** includes Midnight Amber, Neon Forest, and seven palettes with atmospheric backgrounds. The app, reminder popups, and desktop cards share the selected palette. The application continues running in the tray when its main window is closed. Use **Quit Daymark** from the tray menu to exit. At the scheduled time, an audible desktop popup shows the number of unfinished tasks while Daymark is open or running in the tray. Save the time with **Save settings**. Use **Test reminder** to preview the popup separately.
+## Architecture
 
-Use **Analytics & Reports → Monthly report** to open a past month and export a PNG. Use **Calendar** or **Yearly Overview** to select a past date and correct recorded statuses. In **History**, use **Choose date** to browse dates or **Today** to return to the dashboard.
+- **Renderer:** React and TypeScript handle the dashboard, history, analytics, settings, and desktop widget.
+- **Desktop:** Electron owns the SQLite filesystem and Windows integration. An isolated preload exposes app-specific commands to the renderer.
+- **Data:** Task definitions are versioned separately from date-specific completion records. Archiving pauses a task and preserves its history. Deleting a task removes its records.
+- **Online services:** Supabase Auth handles sign-in. The [social migration](supabase/social.sql) exposes a scoped RPC for friend requests, challenge membership, and registered-account backups.
 
-In **Tasks & Schedules**, **Archive** pauses a task and preserves its history. Open **Archived tasks** to restore it or delete it permanently. **Delete** removes the task and all its records.
+## Optional Supabase setup
 
-New tasks start from the day you create them. Select **Include this task in past dates this month** during creation to add records for past dates that match the task’s schedule. Those entries start incomplete and can be updated in **History**.
+1. Apply [the social migration](supabase/social.sql) to your Supabase project. Enable anonymous sign-ins if you want guest accounts.
+2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in a local `.env.local` file. Variables prefixed with `VITE_` ship in the desktop build. Use only your publishable key there.
+3. For Google sign-in, configure a Google OAuth Web client with the callback URI provided by Supabase. Store the client secret in Supabase, add `http://127.0.0.1:43871/daymark-auth` to the Supabase redirect allowlist, and set `VITE_DAYMARK_GOOGLE_AUTH=true`. The app opens the system browser and uses a loopback PKCE callback.
+4. For email registration, configure email delivery and confirmations in Supabase before setting `VITE_DAYMARK_EMAIL_AUTH=true`.
+5. Rebuild and test with separate accounts. `npm start -- --social-smoke-test` uses isolated local data and creates a guest account on the configured project. Use a development project for this check.
 
-## Windows installer
-
-`npm.cmd run dist` builds an unsigned per-user MSI installer under `release\installer` (`Daymark 0.1.0.msi`). It may need network access on the first run to fetch packaging tools. When the unpacked package is available, launch `release\installer\win-unpacked\Daymark.exe` directly with its sibling files in place.
-
-## Social setup
-
-Friends, authentication, private groups, and challenges are pending. The local application requires no account or backend. Phase 7 requires a Supabase project URL and publishable key, database migrations with row-level security, and configured authentication redirects. Deploy the sharing policies before enabling the social UI. Service-role keys belong on the server. See ROADMAP.md.
+Registered accounts have separate local workspaces and private task backups. Guest and offline workspaces stay on the device. Inside an active challenge, accepted members can see each other’s shared daily task names and progress. Scores come from participants’ local task data and are intended for friendly competition.

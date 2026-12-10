@@ -37,13 +37,14 @@ test('skipped days become incomplete on reopening and corrections persist',t=>{
 test('rescheduling preserves historical title, category, and status until explicit deletion',()=>{
   const store=openStore(':memory:');
   const {tasks:[{id}]}=save(store,'2024-03-01');
-  store.apply({kind:'status',id,day:'2024-03-01',status:'completed'},'2024-03-01');
+  const {records:[{completedAt}]}=store.apply({kind:'status',id,day:'2024-03-01',status:'completed'},'2024-03-01');
+  assert.ok(Number.isFinite(Date.parse(completedAt)));
   const edited=store.apply({kind:'saveTask',id,task:{...task,title:'Run',category:'Health',schedule:'once',date:'2024-03-04'}},'2024-03-02');
   assert.equal(edited.records.length,1);
   const scheduled=store.apply(undefined,'2024-03-04');
   assert.equal(scheduled.records[0].title,'Run');
   assert.equal(scheduled.records[0].status,'pending');
-  assert.deepEqual(scheduled.records[1],{id,day:'2024-03-01',title:'Read',category:'Reading',status:'completed'});
+  assert.deepEqual(scheduled.records[1],{id,day:'2024-03-01',title:'Read',category:'Reading',status:'completed',completedAt});
   const deleted=store.apply({kind:'deleteTask',id},'2024-03-04');
   assert.deepEqual(deleted.tasks,[]);
   assert.deepEqual(deleted.records,[]);
@@ -117,16 +118,15 @@ test('archive pauses scheduling, restore resumes it, and archived tasks can be d
   assert.deepEqual(store.apply(undefined,'2026-12-06').records,[]);
   store.close();
 });
-test('changing the reminder time or re-enabling reminders clears the sent marker',()=>{
+test('reminder enablement sets a two-hour timer while other settings retain it',()=>{
+  const {intervalMs}=require('../electron/reminders.cjs');
   const store=openStore(':memory:');
-  const today='2026-12-09';
-  const settings={name:'',reminder:true,time:'21:00',lastReminder:today+'T21:00'};
-  store.saveSettings(settings);
-  const saveSettings=patch=>store.apply({kind:'settings',settings:{...settings,...patch}},today).settings;
-  assert.equal(saveSettings({name:'Daymark'}).lastReminder,today+'T21:00');
-  assert.equal(saveSettings({time:'22:00'}).lastReminder,'');
-  store.saveSettings(settings);
-  saveSettings({reminder:false});
-  assert.equal(saveSettings({reminder:true}).lastReminder,'');
+  const save=(name,reminder)=>store.apply({kind:'settings',settings:{name,reminder}}).settings;
+  const start=Date.now();
+  const enabled=save('',true);
+  assert.ok(enabled.nextReminderAt>=start+intervalMs&&enabled.nextReminderAt<=Date.now()+intervalMs);
+  assert.equal(save('Daymark',true).nextReminderAt,enabled.nextReminderAt);
+  assert.equal(save('Daymark',false).nextReminderAt,0);
+  assert.ok(save('Daymark',true).nextReminderAt>=enabled.nextReminderAt);
   store.close();
 });

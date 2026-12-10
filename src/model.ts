@@ -2,13 +2,13 @@ export type Status = 'completed' | 'incomplete' | 'pending';
 export type Schedule = 'daily' | 'weekdays' | 'weekends' | 'custom' | 'once';
 export type TaskInput = { title:string; category:string; schedule:Schedule; days:number[]; date:string };
 export type Task = TaskInput & { id:string };
-export type RecordRow = { id:string; day:string; title:string; category:string; status:Status };
-export type WidgetKind = 'progress' | 'tasks' | 'calendar';
-export type WidgetDesign = 'studio' | 'glass' | 'blueprint' | 'ledger' | 'orbit' | 'after-hours' | 'telemetry' | 'tideglass' | 'vesper';
-export type WidgetPreferences = { enabled:boolean; kinds:WidgetKind[]; startAtLogin:boolean; design:WidgetDesign; width:number; checklistHeight:number };
+export type RecordRow = { id:string; day:string; title:string; category:string; status:Status; completedAt?:string|null };
+export const widgetStyles = {normal:'Normal',glass:'Soft glass',mist:'Mist',midnight:'Midnight',paper:'Paper'} as const;
+export type WidgetPreferences = { enabled:boolean; startAtLogin:boolean; style:keyof typeof widgetStyles; width:number; height:number };
 export type Theme = 'forest' | 'lavender' | 'glacier' | 'amber' | 'indigo' | 'neon' | 'graphite' | 'slate' | 'violet-horizon' | 'arctic-aurora' | 'emerald-dusk' | 'ember-sky' | 'moonlit-blossom' | 'aurora-tide' | 'golden-eclipse';
-export type Settings = { name:string; reminder:boolean; time:string; lastReminder:string; widgets:WidgetPreferences; theme:Theme };
-export type Snapshot = { today:string; tasks:Task[]; archivedTasks:Task[]; records:RecordRow[]; settings:Settings };
+export type Settings = { name:string; reminder:boolean; nextReminderAt:number; widgets:WidgetPreferences; theme:Theme };
+export type WorkspaceBackup = {data:{versions:unknown[];records:unknown[]};digest:string};
+export type Snapshot = { workspaceId?:string|null; today:string; tasks:Task[]; archivedTasks:Task[]; records:RecordRow[]; settings:Settings };
 export type Action =
   | {kind:'saveTask'; id?:string; task:TaskInput; includeEarlierThisMonth?:boolean}
   | {kind:'archiveTask' | 'restoreTask' | 'deleteTask'; id:string}
@@ -19,11 +19,16 @@ export type Action =
 declare global {
   interface Window {
     daymark?: {
+      googleSignIn(origin:string,key:string):Promise<import('./social-api').Session>;
+      cancelGoogle():Promise<void>;
+      openWorkspace(id:string|null,adopt?:boolean):Promise<Snapshot>;
+      workspaceBackup(id:string):Promise<WorkspaceBackup>;
+      workspaceRestore(id:string,digest:string,data:WorkspaceBackup['data']):Promise<WorkspaceBackup>;
       apply(action?:Action):Promise<Snapshot>;
       subscribe(callback:()=>void):()=>void;
       openMain(day?:string):Promise<void>;
-      moveWidgets(phase:'start'|'end'):Promise<void>;
-      testReminder():Promise<void>;
+      widgetSize(phase:'start'|'move'|'end',edge?:string):Promise<void>;
+      edgeWidget(command:'show'|'hide'|'expand'|'collapse'):Promise<void>;
       openToday():Promise<void>;
       onShowToday(callback:(day?:string)=>void):()=>void;
       onShowSettings(callback:()=>void):()=>void;
@@ -79,4 +84,3 @@ export function taskStats(rows:RecordRow[]) {
   }
   return [...tasks.values()].map(group=>({id:group[0].id,title:group[0].title,...tally(group)}));
 }
-export const clockTime = (time:string) => new Date('2000-01-01T'+time).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});

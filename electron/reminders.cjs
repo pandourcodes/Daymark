@@ -1,13 +1,14 @@
+const intervalMs=2*60*60*1000;
+
 function unfinishedCount({today,records}) {
   return records.filter(row=>row.day===today && row.status!=='completed').length;
 }
 
-function reminderSlot({today,settings}) { return today+'T'+settings.time; }
-
-function dueCount(snapshot,time) {
-  const {settings}=snapshot;
-  if (!settings.reminder || time<settings.time || settings.lastReminder===reminderSlot(snapshot)) return 0;
-  return unfinishedCount(snapshot);
+function checkReminder(snapshot,now) {
+  const {reminder,nextReminderAt}=snapshot.settings;
+  if(!reminder) return;
+  if(!nextReminderAt) return {next:now+intervalMs,count:0};
+  if(now>=nextReminderAt) return {next:now+intervalMs,count:unfinishedCount(snapshot)};
 }
 
-module.exports={dueCount,unfinishedCount,reminderSlot};
+module.exports={intervalMs,checkReminder};

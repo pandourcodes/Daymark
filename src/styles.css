@@ -40,8 +40,6 @@ nav button:last-child:before{content:"";position:absolute;top:-11px;inset-inline
 .header-actions{display:flex;gap:20px;align-items:center;position:relative;padding-top:5px}
 .icon{display:inline-grid;place-items:center;min-width:30px;min-height:30px;border-radius:9px}
 .icon:hover,.secondary:hover{background:var(--hover)}
-.notification-icon{position:relative;width:38px;height:41px}.notification-icon svg{width:30px;height:30px}
-.notification-icon i{position:absolute;right:3px;top:3px;width:12px;height:12px;background:var(--green);border-radius:50%;box-shadow:0 0 0 2px var(--surface)}
 .profile{display:flex;align-items:center;gap:13px}.profile span{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 48% 75%,#576748 1%,transparent 48%),linear-gradient(155deg,#d3adb3,#f6c9a0 43%,#203e32 46%,#183225);color:#fff;font-weight:800;font-size:20px}
 .popover{position:absolute;z-index:4;right:0;top:68px;width:250px;display:grid;gap:10px}
 .popover p{font-size:14px;margin:0}
@@ -142,3 +140,12 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;bor
 .reminder-popup .form-error{display:block;font-size:13px;margin-top:4px}
 .reminder-popup .icon{margin-top:-5px}
 .reminder-form-actions{display:flex;flex-wrap:wrap;gap:8px}
+.status,.row-actions .quick {transition:background-color .16s,border-color .16s,transform .16s}
+button.status:active,.row-actions .quick:active {transform:scale(.94)}
+.status.completed svg,.status.incomplete svg {animation:daymark-status-pop .22s ease-out}
+@keyframes daymark-status-pop {from {opacity:.65;transform:scale(.72)} 65% {transform:scale(1.12)} to {opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce) {
+  .status,.status svg,.row-actions .quick {transition:none;animation:none}
+}
+
+.profile span img {width:100%;height:100%;border-radius:inherit;object-fit:cover;}

@@ -1,9 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('daymark', {
+  googleSignIn: (origin,key) => ipcRenderer.invoke('daymark:google-sign-in',origin,key),
+  cancelGoogle: () => ipcRenderer.invoke('daymark:cancel-google'),
+  openWorkspace:(id,adopt)=>ipcRenderer.invoke('daymark:workspace',id,adopt),
+  workspaceBackup:id=>ipcRenderer.invoke('daymark:workspace-backup',id),
+  workspaceRestore:(id,digest,data)=>ipcRenderer.invoke('daymark:workspace-restore',id,digest,data),
   apply: action => ipcRenderer.invoke('daymark:apply',action),
-  moveWidgets: phase => ipcRenderer.invoke('daymark:move-widgets',phase),
+  widgetSize:(phase,edge)=>ipcRenderer.invoke('daymark:widget-size',phase,edge),
+  edgeWidget: command => ipcRenderer.invoke('daymark:edge-widget',command),
   openMain: day => ipcRenderer.invoke('daymark:open-main',day),
-  testReminder: () => ipcRenderer.invoke('daymark:test-reminder'),
   openToday: () => ipcRenderer.invoke('daymark:open-today'),
   onShowToday: callback => {
     const listener = (_event,day) => callback(day);

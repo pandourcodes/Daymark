@@ -3,3 +3,24 @@ dist/
 release/
 electron/DaymarkWidgetHost.exe
 .env*
+
+# Local configuration and data
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+*.pem
+*.pfx
+*.p12
+*.key
+*.log
+.cache/
+coverage/

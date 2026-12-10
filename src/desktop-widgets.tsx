@@ -1,146 +1,229 @@
-import { useState, type CSSProperties } from 'react';
-import { ArrowUpRight, CalendarDays, Check, GripHorizontal, ListChecks, X } from 'lucide-react';
-import { Calendar } from './calendar';
-import { longDate, parse, tally, type RecordRow, type Status, type WidgetDesign, type WidgetKind, type WidgetPreferences } from './model';
+import { useEffect, useRef, useState, type PointerEvent, type FormEvent, type ReactNode } from 'react';
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { color, longDate, offset, parse, streaks, tally, widgetStyles, type Action, type RecordRow, type WidgetPreferences } from './model';
 import './desktop-widgets.css';
 
-const widgetLabels: Record<WidgetKind,string> = {progress:'Daily progress',tasks:'Task checklist',calendar:'Consistency heatmap'};
+type Command = 'expand' | 'collapse' | 'hide';
+type Props = {
+  preferences:WidgetPreferences;
+  today:string;
+  days:Map<string,RecordRow[]>;
+  mutate:(action:Action)=>Promise<void>;
+  open:(day?:string)=>void;
+  command:(command:Command)=>Promise<void>;
+  resize:(phase:'start'|'move'|'end',edge?:string)=>Promise<void>;
+  error:ReactNode;
+};
 
-const widgetDesigns: {id:WidgetDesign;label:string}[]=[
-  {id:'studio',label:'Studio'},
-  {id:'glass',label:'Glass'},
-  {id:'blueprint',label:'Blueprint'},
-  {id:'ledger',label:'Ledger'},
-  {id:'orbit',label:'Orbit'}
-];
-
-const premiumDesigns: typeof widgetDesigns = [
-  {id:'after-hours',label:'After Hours'},
-  {id:'telemetry',label:'Telemetry'},
-  {id:'tideglass',label:'Tideglass'},
-  {id:'vesper',label:'Vesper'}
-];
-
-function WidgetLayout({value,saving,update}:{value:WidgetPreferences;saving:boolean;update:(next:WidgetPreferences)=>void}) {
-  const [design,setDesign]=useState(value.design);
-  const [width,setWidth]=useState(value.width);
-  const [checklistHeight,setHeight]=useState(value.checklistHeight);
-  const changed=design!==value.design||width!==value.width||checklistHeight!==value.checklistHeight;
-  return <form className="widget-layout" onSubmit={event=>{
-    event.preventDefault();
-    update({...value,design,width,checklistHeight});
-  }}>
-    {[{title:'Widget design',designs:widgetDesigns},{title:'Premium designs',designs:premiumDesigns}].map(group=>
-      <fieldset className="widget-design-choices" key={group.title} disabled={saving}>
-        <legend>{group.title}</legend>
-        <div className="widget-design-grid">
-          {group.designs.map(({id,label})=><label className="widget-design-option" key={id}>
-            <input className="sr-only" type="radio" name="widget-design" value={id} checked={id===design} onChange={()=>setDesign(id)}/>
-            <span className="widget-design-preview" data-widget-design={id} aria-hidden="true">
-              <span className="desktop-card"><i/><b/><b/></span>
-            </span>
-            <span>{label}</span>
-          </label>)}
-        </div>
-      </fieldset>
-    )}
-    <div className="widget-size-controls">
-      <label>Widget width <output>{width} px</output>
-        <input type="range" min={310} max={600} value={width} disabled={saving} onChange={event=>setWidth(Number(event.target.value))}/>
-      </label>
-      <label>Checklist height <output>{checklistHeight} px</output>
-        <input type="range" min={170} max={620} value={checklistHeight} disabled={saving} onChange={event=>setHeight(Number(event.target.value))}/>
-      </label>
-    </div>
-    <button type="submit" className="primary" disabled={!changed||saving}>Apply widget layout</button>
-  </form>;
+function completionTime(row:RecordRow) {
+  return row.completedAt ? new Date(row.completedAt).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : 'Done';
 }
 
-export function WidgetSettings({value,save}:{value:WidgetPreferences;save:(preferences:WidgetPreferences)=>Promise<void>}) {
-  const [saving,setSaving]=useState(false);
-  function update(next:WidgetPreferences) {
-    setSaving(true);
-    void save(next).finally(()=>setSaving(false));
-  }
-  return <section className="card widget-settings">
-    <div className="card-heading"><h2>Desktop widgets</h2>
-      <button type="button" className={'toggle '+(value.enabled?'enabled':'')} role="switch"
-        aria-label="Desktop widgets" aria-checked={value.enabled} disabled={saving}
-        onClick={()=>update({...value,enabled:!value.enabled})}><span/></button>
+function ActivityGrid({today,days,selected,select}:{
+  today:string; days:Props['days']; selected:string; select:(day:string)=>void;
+}) {
+  const lastWeek=offset(today,-parse(today).getDay());
+  const weeks=Array.from({length:21},(_,index)=>offset(lastWeek,(index-20)*7));
+  return <section className="edge-activity">
+    <div className="edge-subhead"><strong>Activity grid</strong><span>Click a block</span></div>
+    <div className="edge-months" aria-hidden="true">{weeks.map((week,index)=>{
+      const month=week.slice(0,7);
+      return <span key={week}>{(index===0 || weeks[index-1].slice(0,7)!==month) && parse(week).toLocaleDateString(undefined,{month:'short'})}</span>;
+    })}</div>
+    <div className="edge-grid" aria-label="Activity by date">
+      {weeks.map(week=><div key={week}>{Array.from({length:7},(_,index)=>{
+        const day=offset(week,index), rows=days.get(day)||[], {complete,total}=tally(rows);
+        return <button key={day} type="button" className={color(rows,day,today)} disabled={day>today}
+          aria-label={longDate(day)+', '+complete+' of '+total+' completed'} title={longDate(day)+': '+complete+'/'+total}
+          aria-pressed={day===selected} onClick={()=>select(day)}/>;
+      })}</div>)}
     </div>
-    <fieldset className="widget-choices" disabled={!value.enabled||saving}>
-      <legend>Show on the desktop</legend>
-      {(Object.entries(widgetLabels) as [WidgetKind,string][]).map(([kind,label])=><label key={kind}>
-        <input type="checkbox" checked={value.kinds.includes(kind)} onChange={event=>update({
-          ...value,kinds:event.target.checked?[...value.kinds,kind]:value.kinds.filter(item=>item!==kind)
-        })}/>{label}
-      </label>)}
-      <label className="widget-login"><input type="checkbox" checked={value.startAtLogin}
-        onChange={event=>update({...value,startAtLogin:event.target.checked})}/>Start at Windows sign-in</label>
-    </fieldset>
-    <WidgetLayout value={value} saving={saving} update={update}/>
+    <div className="edge-legend">
+      No tasks <i className="neutral" aria-hidden="true"/> 0%
+      {['missed','low','medium','high','perfect'].map(level=><i key={level} className={level} aria-hidden="true"/>)}
+      100%
+    </div>
   </section>;
 }
 
-type DesktopProps={
-  kinds: string[];
-  preferences: WidgetPreferences;
-  today: string;
-  days: Map<string,RecordRow[]>;
-  change: (row:RecordRow,status:Status)=>void;
-  open: (day?:string)=>void;
-  move: (phase:'start'|'end')=>void;
-  error: React.ReactNode;
-};
+export function DesktopWidgets({today,preferences,days,mutate,open,command,resize,error}:Props) {
+  const [expanded,setExpanded]=useState(false);
+  const [pinned,setPinned]=useState(false);
+  const [history,setHistory]=useState(false);
+  const [selected,setSelected]=useState<string>();
+  const [dateDraft,setDateDraft]=useState<string>();
+  const [adding,setAdding]=useState(false);
+  const [title,setTitle]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState('');
+  const hovered=useRef(false);
+  const resizing=useRef<number|undefined>(undefined);
+  const resizeFrame=useRef<number|undefined>(undefined);
+  const timer=useRef<number|undefined>(undefined);
+  const day=selected||today;
+  const rows=days.get(day)||[];
+  const daily=tally(rows), current=tally(days.get(today)||[]);
+  const streak=streaks(days,today);
+  const allRows=[...days.values()].flat();
+  const activity=tally(allRows);
+  const activeDays=[...days.values()].filter(items=>items.length).length;
+  const progress=history?activity.pct:daily.pct;
 
-export function DesktopWidgets({kinds,preferences,today,days,change,open,move,error}:DesktopProps) {
-  const rows=days.get(today)||[];
-  const {complete,total,pct}=tally(rows);
-  const shortDate=parse(today).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
-  return <main className="desktop-stack" data-widget-design={preferences.design} aria-label="Daymark desktop widgets"
-    style={{'--checklist-height':preferences.checklistHeight+'px'} as CSSProperties}>
-    <div className="desktop-grip" title="Drag to move this widget" aria-label="Drag to move this widget"
+  useEffect(()=>()=>window.clearTimeout(timer.current),[]);
+  function run(action:()=>Promise<unknown>) {
+    setFailure('');
+    void action().catch(reason=>setFailure(reason instanceof Error?reason.message:String(reason)));
+  }
+  function expand() {
+    window.clearTimeout(timer.current);
+    setExpanded(true);
+    run(()=>command('expand'));
+  }
+  function collapse() {
+    window.clearTimeout(timer.current);
+    setExpanded(false);
+    const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    timer.current=window.setTimeout(()=>run(()=>command('collapse')),reducedMotion?0:280);
+  }
+  function leave() {
+    hovered.current=false;
+    if(resizing.current===undefined&&!pinned&&!adding&&dateDraft===undefined) collapse();
+  }
+  function endResize(event:PointerEvent) {
+    if(resizing.current!==event.pointerId) return;
+    cancelAnimationFrame(resizeFrame.current??0);
+    resizeFrame.current=undefined;
+    resizing.current=undefined;
+    run(()=>resize('end'));
+    if(!hovered.current&&!pinned&&!adding&&dateDraft===undefined) collapse();
+  }
+  function closeDatePicker() {
+    setDateDraft(undefined);
+    if(!pinned&&!hovered.current) collapse();
+  }
+  function chooseDate(event:FormEvent) {
+    event.preventDefault();
+    if(!dateDraft || dateDraft>today) return;
+    date(dateDraft);
+    closeDatePicker();
+  }
+  function date(day:string) { setSelected(day===today?undefined:day); }
+  function update(row:RecordRow,status:RecordRow['status']) {
+    run(()=>mutate({kind:'status',id:row.id,day:row.day,status}));
+  }
+  function submit(event:FormEvent) {
+    event.preventDefault();
+    if(busy||!title.trim()) return;
+    setBusy(true);
+    run(async()=>{
+      try {
+        await mutate({kind:'saveTask',task:{title,category:'Personal',schedule:'once',date:today,days:[]}});
+        setTitle('');
+        setAdding(false);
+        if(!pinned&&!hovered.current) collapse();
+      } finally { setBusy(false); }
+    });
+  }
+  return <main className={'edge-widget'+(expanded?' expanded':'')} data-style={preferences.style} aria-label="My Day widget"
+    onMouseEnter={()=>{hovered.current=true;expand();}} onMouseLeave={leave}
+    onKeyDown={event=>{if(event.key==='Escape'){
+      if(dateDraft!==undefined) { closeDatePicker(); return; }
+      setPinned(false);setAdding(false);collapse();
+    }}}>
+    <button type="button" className="edge-handle" aria-expanded={expanded} aria-label="Expand My Day"
+      tabIndex={expanded?-1:0} onClick={expand}>
+      <ChevronLeft size={16}/><strong>{current.complete}/{current.total}</strong>
+      <span>🔥 {streak.current}</span><small>DAY</small>
+    </button>
+    {expanded&&['n','ne','e','se','s','sw','w','nw'].map(edge=><div key={edge} className={'edge-resize edge-resize-'+edge}
       onPointerDown={event=>{
-        if(event.button!==0)return;
+        if(event.button!==0||resizing.current!==undefined) return;
+        event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
-        move('start');
+        resizing.current=event.pointerId;
+        run(()=>resize('start',edge));
       }}
-      onPointerUp={()=>move('end')} onLostPointerCapture={()=>move('end')}>
-      <GripHorizontal aria-hidden="true"/>
-    </div>
-    {error}
-    {kinds.includes('progress')&&<section className="desktop-card desktop-progress">
-      <header><span className="desktop-label"><Check/> Daily progress</span>
-        <button className="desktop-icon" aria-label="Open Daymark" title="Open Daymark" onClick={()=>open()}><ArrowUpRight/></button>
-      </header>
-      <div className="desktop-progress-body">
-        <div className="desktop-progress-value"><strong>{total?pct+'%':'—'}</strong>{preferences.design!=='telemetry'&&<span>{total?`${complete} of ${total} complete`:'No tasks today'}</span>}</div>
-        <div className="desktop-meter" role="progressbar" aria-label="Daily progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}
-          style={{'--widget-progress':pct+'%'} as CSSProperties}><i style={{width:pct+'%'}}/></div>
+      onPointerMove={event=>{
+        if(resizing.current!==event.pointerId||resizeFrame.current!==undefined) return;
+        resizeFrame.current=requestAnimationFrame(()=>{
+          resizeFrame.current=undefined;
+          void resize('move').catch(()=>{});
+        });
+      }}
+      onPointerUp={endResize} onPointerCancel={endResize} onLostPointerCapture={endResize}/>)}
+    <div className="edge-body" inert={!expanded}>
+      <header className="edge-header"><h1>MY DAY</h1><div>
+        <button aria-pressed={pinned} onClick={()=>{setPinned(!pinned);}}> {pinned?'Unpin':'Pin'}</button>
+        <button onClick={()=>{setHistory(!history);setAdding(false);setDateDraft(undefined);}}>{history?'Back':'History'}</button>
+        <button aria-label="Hide My Day temporarily" title="Hide My Day temporarily" onClick={()=>run(()=>command('hide'))}><X size={15}/></button>
+      </div></header>
+      {!history&&<div className="edge-date">
+        <button aria-label="Previous day" onClick={()=>date(offset(day,-1))}><ChevronLeft size={15}/></button>
+        <span>{longDate(day)}</span>
+        <button aria-label="Next day" disabled={day>=today} onClick={()=>date(offset(day,1))}><ChevronRight size={15}/></button>
+      </div>}
+      <div className="edge-streak">🔥 <strong>{streak.current} day streak</strong></div>
+      <div className="edge-summary">{history?<><span>Active days: {activeDays}</span><span>Completed: {activity.complete}</span><span>Best: {streak.longest}d</span></>:<><span>Progress</span><span>{daily.complete}/{daily.total} ({daily.pct}%)</span></>}</div>
+      <div className="edge-progress" role="progressbar" aria-label={history?'Overall progress':'Daily progress'} aria-valuenow={progress}><div style={{width:progress+'%'}}/></div>
+      {history&&<ActivityGrid today={today} days={days} selected={day} select={date}/>}
+      <div className="edge-subhead edge-task-heading">
+        <strong>{history?`${day===today?'Today':'Selected day'} · ${parse(day).toLocaleDateString(undefined,{day:'2-digit',month:'short'})} · ${daily.complete}/${daily.total}`:day===today?'Today’s tasks':'Daily tasks'}</strong>
+        {history&&<div className="edge-history-actions">
+          <button aria-expanded={dateDraft!==undefined} onClick={()=>dateDraft===undefined?setDateDraft(day):closeDatePicker()}><CalendarDays size={15}/> Choose date</button>
+          <button onClick={()=>open(day===today?undefined:day)}>Open Day</button>
+        </div>}
       </div>
-      {preferences.design==='telemetry'&&<dl className="desktop-readouts">
-        <div><dt>Done</dt><dd>{complete}</dd></div>
-        <div><dt>Remaining</dt><dd>{total-complete}</dd></div>
-        <div><dt>Scheduled</dt><dd>{total}</dd></div>
-      </dl>}
-    </section>}
-    {kinds.includes('tasks')&&<section className="desktop-card desktop-checklist">
-      <header><span className="desktop-label"><ListChecks/> Today’s tasks</span><time dateTime={today}>{shortDate}</time></header>
-      {rows.length?<ul className="desktop-tasks">{rows.map(row=><li key={row.id}>
-        <button className={'status '+row.status} aria-label={row.status==='completed'?'Reset '+row.title:'Complete '+row.title}
-          onClick={()=>change(row,row.status==='completed'?'pending':'completed')}>
-          {row.status==='completed'?<Check/>:row.status==='incomplete'?<X/>:null}
-        </button>
-        <span title={row.title}>{row.title}</span>
-        {row.status==='pending'&&<button className="desktop-icon miss" aria-label={'Mark incomplete: '+row.title} onClick={()=>change(row,'incomplete')}><X/></button>}
-      </li>)}</ul>:<p className="desktop-empty">No tasks scheduled for today.</p>}
-      {!kinds.includes('progress')&&<button className="desktop-link" onClick={()=>open()}>Open Daymark <ArrowUpRight/></button>}
-    </section>}
-    {kinds.includes('calendar')&&<section className="desktop-card desktop-calendar">
-      <header><span className="desktop-label"><CalendarDays/> Consistency</span>
-        {!kinds.includes('progress')&&!kinds.includes('tasks')&&<button className="desktop-icon" aria-label="Open Daymark" title="Open Daymark" onClick={()=>open()}><ArrowUpRight/></button>}
-      </header>
-      <Calendar today={today} days={days} inspect={day=>open(day===today?undefined:day)} compact/>
-    </section>}
+      {history&&dateDraft!==undefined&&<form className="edge-date-picker" onSubmit={chooseDate}>
+        <input autoFocus type="date" required aria-label="History date" max={today} value={dateDraft}
+          onChange={event=>setDateDraft(event.target.value)}/>
+        <button type="submit">Go</button>
+        <button type="button" onClick={()=>{date(today);closeDatePicker();}}>Today</button>
+      </form>}
+      <ul className="edge-tasks">
+        {rows.map(row=><li key={row.id} className={row.status}>
+          {history?<span className="edge-history-status" aria-hidden="true">{row.status==='completed'?'✓':row.status==='incomplete'?'×':'○'}</span>:
+            <button role="checkbox" aria-checked={row.status==='completed'} aria-label={row.title} className="edge-check"
+              onClick={()=>update(row,row.status==='completed'?(day===today?'pending':'incomplete'):'completed')}>{row.status==='completed'&&<Check size={16}/>}</button>}
+          <span className="edge-title">{row.title}</span>
+          {(history||row.status==='completed')&&<span className="edge-time">{row.status==='completed'?completionTime(row):row.status==='pending'?'Pending':'Incomplete'}</span>}
+          {!history&&<button className="edge-fail" aria-label={'Mark '+row.title+' incomplete'} title="Mark incomplete" onClick={()=>update(row,'incomplete')}><X size={15}/></button>}
+        </li>)}
+        {!rows.length&&<li className="edge-empty">No tasks scheduled for this day.</li>}
+      </ul>
+      {!history&&day===today&&(adding?<form className="edge-add-form" onSubmit={submit}>
+        <input autoFocus aria-label="Task name" value={title} maxLength={140} onChange={event=>setTitle(event.target.value)} placeholder="Task name"/>
+        <button disabled={busy||!title.trim()}>Add</button>
+        <button type="button" aria-label="Cancel adding task" onClick={()=>{setAdding(false);if(!hovered.current&&!pinned)collapse();}}><X size={16}/></button>
+      </form>:<button className="edge-add" onClick={()=>setAdding(true)}><Plus size={16}/> Add a task</button>)}
+      {failure&&<p className="edge-error" role="alert">{failure}</p>}{error}
+      <footer>{history?`${longDate(day)} · ${daily.complete}/${daily.total} completed`:daily.total===0?'No tasks scheduled.':daily.complete===daily.total?'All tasks complete!':`${daily.total-daily.complete} tasks remaining. Keep going!`}</footer>
+    </div>
   </main>;
+}
+
+export function WidgetSettings({value,save,show}:{value:WidgetPreferences;save:(value:WidgetPreferences)=>Promise<void>;show:()=>void}) {
+  const [busy,setBusy]=useState(false);
+  async function change(patch:Partial<WidgetPreferences>) {
+    setBusy(true);
+    try { await save({...value,...patch}); }
+    finally { setBusy(false); }
+  }
+  return <section className="card edge-settings-card">
+    <div className="card-heading"><h2>My Day widget</h2>{value.enabled&&<button className="secondary" onClick={show}>Show widget</button>}</div>
+    <p>Hover over the desktop tab to open My Day. Drag any edge or corner to resize it.</p>
+    <div className="edge-settings">
+      <label><input type="checkbox" checked={value.enabled} disabled={busy} onChange={event=>void change({enabled:event.target.checked})}/> Show on the desktop</label>
+      <label><input type="checkbox" checked={value.startAtLogin} disabled={busy||!value.enabled} onChange={event=>void change({startAtLogin:event.target.checked})}/> Start at Windows sign-in</label>
+      <fieldset className="edge-customize">
+        <legend>Appearance</legend>
+        <div className="edge-style-options">
+          {Object.entries(widgetStyles).map(([id,label])=><button type="button" key={id} disabled={busy} aria-pressed={value.style===id}
+            onClick={()=>void change({style:id as WidgetPreferences['style']})}>
+            <span aria-hidden="true" data-style={id} className="edge-style-swatch"><i/><i/><i/></span>
+            <span>{label}</span>
+          </button>)}
+        </div>
+      </fieldset>
+    </div>
+  </section>;
 }

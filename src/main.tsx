@@ -4,8 +4,12 @@ import { Archive, BarChart3, Bell, BookOpen, CalendarDays, Check, ChevronDown, C
 import { Calendar, Yearly } from './calendar';
 import { DesktopWidgets, WidgetSettings } from './desktop-widgets';
 import { ThemeSettings } from './themes';
+import {cachedProfilePhoto,profilePhotoChanged,loadSocial,finishOnboarding,initializeWorkspace,isGuest,needsOnboarding,signedIn,signOut,syncInBackground} from './social-api';
+const AccountSetup = lazy(()=>import('./social').then(module=>({default:module.AccountSetup})));
+const Social = lazy(()=>import('./social').then(module=>({default:module.FriendsChallenges})));
+const UsernameSettings = lazy(()=>import('./social').then(module=>({default:module.SocialUsernameSettings})));
 const Analytics = lazy(()=>import('./analytics').then(module=>({default:module.Analytics})));
-import { categories, clockTime, daysOf, longDate, monthStart, offset, schedules, streaks, tally, weekdays, type Action, type RecordRow, type Settings, type Snapshot, type Status, type Task, type TaskInput } from './model';
+import { categories, daysOf, longDate, monthStart, offset, schedules, streaks, tally, weekdays, type Action, type RecordRow, type Settings, type Snapshot, type Status, type Task, type TaskInput } from './model';
 import './styles.css';
 import './themes.css';
 
@@ -18,15 +22,17 @@ const categoryIcons = [Code2,BookOpen,BookOpen,Dumbbell,Laptop,Sparkles];
 
 function App() {
   const [data,setData]=useState<Snapshot>();
+  const [accountOpen,setAccountOpen]=useState(()=>!new URLSearchParams(location.search).has('widgets')&&needsOnboarding());
+  const [accountRevision,setAccountRevision]=useState(0);
+  const [profilePhoto,setProfilePhoto]=useState(cachedProfilePhoto);
   const [page,setPage]=useState<Page>('Today');
   const [error,setError]=useState('');
   const [edit,setEdit]=useState<Task|null|undefined>();
   const [taskToDelete,setTaskToDelete]=useState<Task>();
-  const [reminder,setReminder]=useState(false);
   const [selected,setSelected]=useState('');
   const [historyPicker,setHistoryPicker]=useState(false);
   const [themeSaving,setThemeSaving]=useState(false);
-  const [popover,setPopover]=useState<'bell'|'profile'>();
+  const [popover,setPopover]=useState<'profile'>();
   const widgetKinds=new URLSearchParams(window.location.search).get('widgets');
   const days=useMemo(()=>daysOf(data?.records||[]),[data?.records]);
   const api=window.daymark;
@@ -37,16 +43,34 @@ function App() {
     if(!api) return;
     let active=true;
     const refresh=()=>{void api.apply().then(value=>{if(active)setData(value);},err=>{if(active)setError(String(err));});};
-    refresh();
+    if(widgetKinds) refresh();
+    else void initializeWorkspace().then(value=>{if(active&&value)setData(value);},()=>refresh());
     const unsub=api.subscribe(refresh);
     const unshow=api.onShowToday(day=>{
       if(day)setSelected(day);
-      setPage(day?'History':'Today');setPopover(undefined);setHistoryPicker(false);setReminder(false);
+      setPage(day?'History':'Today');setPopover(undefined);setHistoryPicker(false);
     });
     const unsettings=api.onShowSettings(()=>{setPage('Settings');setPopover(undefined);});
     window.addEventListener('focus',refresh);
     return ()=>{active=false;unsub();unshow();unsettings();window.removeEventListener('focus',refresh);};
-  },[api]);
+  },[api,widgetKinds]);
+  useEffect(()=>{
+    if(!data||widgetKinds) return;
+    const sync=()=>syncInBackground(data);
+    const delay=window.setTimeout(sync,900);
+    window.addEventListener('online',sync);
+    return ()=>{window.clearTimeout(delay);window.removeEventListener('online',sync);};
+  },[data,widgetKinds,accountRevision]);
+  useEffect(()=>{
+    if(widgetKinds) return;
+    const update=()=>setProfilePhoto(cachedProfilePhoto());
+    const fetchPhoto=()=>{if(signedIn()&&navigator.onLine) void loadSocial().catch(()=>{});};
+    update();
+    fetchPhoto();
+    window.addEventListener(profilePhotoChanged,update);
+    window.addEventListener('online',fetchPhoto);
+    return ()=>{window.removeEventListener(profilePhotoChanged,update);window.removeEventListener('online',fetchPhoto);};
+  },[widgetKinds,accountRevision]);
   if(!api) return <main className="startup"><h1>Daymark</h1><p>Open Daymark in Electron to use the local database.</p></main>;
   if(!data&&widgetKinds&&!error) return null;
   if(!data) return <main className="startup"><h1>Daymark</h1><p role={error?'alert':'status'}>{error||'Opening your workspace…'}</p></main>;
@@ -55,6 +79,11 @@ function App() {
   const mutate=async(action:Action)=>{setData(await api.apply(action));};
   const statuses=(row:RecordRow,status:Status)=>run(()=>mutate({kind:'status',id:row.id,day:row.day,status}));
   const navigate=(next:Page)=>{setPage(next);setPopover(undefined);};
+  const openSignIn=()=>{setPopover(undefined);setAccountOpen(true);};
+  const signOutFromMenu=()=>{
+    if(isGuest()&&!window.confirm('Signing out permanently ends access to this guest profile. Continue?')) return;
+    run(async()=>{await signOut();navigate('Today');setAccountRevision(value=>value+1);});
+  };
   const inspect=(day:string)=>{setHistoryPicker(false);setSelected(day);navigate(day===today?'Today':'History');};
   const day=selected&&selected<today?selected:offset(today,-1);
   const greetingHour=new Date().getHours();
@@ -68,18 +97,17 @@ function App() {
     }} canEdit={row=>!!data?.tasks.some(task=>task.id===row.id)} emptyAction={!history?()=>setEdit(null):undefined}/>;
   }
   const feedback=error&&<div className="notice" role="alert">{error}<button className="icon" aria-label="Dismiss error" onClick={()=>setError('')}><X/></button></div>;
-  if(widgetKinds) return <DesktopWidgets kinds={widgetKinds.split(',')} preferences={settings.widgets} today={today} days={days} change={statuses} open={day=>run(()=>api.openMain(day))} move={phase=>run(()=>api.moveWidgets(phase))} error={feedback}/>;
+  if(widgetKinds) return <DesktopWidgets today={today} preferences={settings.widgets} days={days} mutate={mutate} open={day=>run(()=>api.openMain(day))} command={api.edgeWidget} resize={api.widgetSize} error={feedback}/>;
   return <div className="shell">
     <aside className="sidebar"><div className="brand"><span><Check strokeWidth={3.6}/></span>Daymark</div>
-      <nav aria-label="Main navigation">{nav.map(([label,Icon])=><button key={label} aria-current={page===label?'page':undefined} className={page===label?'active':''} onClick={()=>navigate(label)}><Icon/><span>{label}{label==='Friends & Challenges'&&<small className="nav-upcoming">Upcoming</small>}</span></button>)}</nav>
+      <nav aria-label="Main navigation">{nav.map(([label,Icon])=><button key={label} aria-current={page===label?'page':undefined} className={page===label?'active':''} onClick={()=>navigate(label)}><Icon/><span>{label}</span></button>)}</nav>
       <div className="landscape" aria-hidden="true"><i/><i/><i/><i/><b/><b/></div>
     </aside>
     <main className="main">
       <header className="header"><div><h1>{page==='Today'?greeting+(settings.name?', '+settings.name:'')+' 👋':page}</h1>{page==='Today'&&<p>Let’s keep the momentum going!</p>}</div>
         <div className="header-actions">
-          <button className="icon notification-icon" aria-label="Notifications" aria-expanded={popover==='bell'} onClick={()=>setPopover(popover==='bell'?undefined:'bell')}><Bell/>{settings.reminder&&<i/>}</button>
-          <button className="profile" aria-label="Profile" aria-expanded={popover==='profile'} onClick={()=>setPopover(popover==='profile'?undefined:'profile')}><span>{settings.name.trim().slice(0,1).toUpperCase()||<Users/>}</span><ChevronDown/></button>
-          {popover&&<div className="card popover">{popover==='bell'?<><strong>Notifications</strong><p>{settings.reminder?'Daily reminder at '+clockTime(settings.time)+'.':'Daily reminders are off.'}</p><button className="secondary" onClick={()=>{setReminder(true);setPopover(undefined);}}>Reminder settings</button></>:<><strong>{settings.name||'Your profile'}</strong><button className="secondary" onClick={()=>navigate('Settings')}>Settings</button></>}</div>}
+          <button className="profile" aria-label="Profile" aria-expanded={popover==='profile'} onClick={()=>setPopover(popover==='profile'?undefined:'profile')}><span>{profilePhoto?<img src={profilePhoto} alt=""/>:settings.name.trim().slice(0,1).toUpperCase()||<Users/>}</span><ChevronDown/></button>
+          {popover&&<div className="card popover"><strong>{settings.name||'Your profile'}</strong><button className="secondary" onClick={()=>navigate('Settings')}>Settings</button>{signedIn()?<button className="secondary" onClick={signOutFromMenu}>Sign out</button>:<button className="secondary" onClick={openSignIn}>Sign in</button>}</div>}
         </div>
       </header>
       {feedback}
@@ -87,8 +115,8 @@ function App() {
         <div className="metrics">{progress}<Streak icon={<Flame/>} label="Current Streak" value={streak.current}/><Streak icon={<Crown/>} label="Longest Streak" value={streak.longest}/></div>
         {taskList(rows)}
       </div><div className="stack">{calendar}
-        <section className="card reminder"><div className="reminder-icon"><Bell/></div><div><h2>Reminder</h2><p>Daily check-in at</p><strong>{clockTime(settings.time)}</strong></div>
-          <div className="reminder-controls"><Toggle enabled={settings.reminder} toggle={()=>run(()=>mutate({kind:'settings',settings:{...settings,reminder:!settings.reminder}}))}/><button className="secondary" onClick={()=>setReminder(true)}><Pencil/> Edit</button></div>
+        <section className="card reminder"><div className="reminder-icon"><Bell/></div><div><h2>Reminder</h2><p>Every two hours when tasks are unfinished</p></div>
+          <div className="reminder-controls"><Toggle enabled={settings.reminder} toggle={()=>run(()=>mutate({kind:'settings',settings:{...settings,reminder:!settings.reminder}}))}/></div>
         </section>
       </div></div>}
       {page==='Tasks & Schedules'&&<section className="card"><div className="card-heading"><h2>Scheduled tasks</h2><button className="primary" onClick={()=>setEdit(null)}><Plus/> New task</button></div>
@@ -105,19 +133,24 @@ function App() {
       {page==='History'&&<div className="stack"><section className="card card-heading"><h2>{longDate(day)}</h2><div className="history-actions"><button className="secondary" onClick={()=>inspect(today)}>Today</button><button className="secondary" aria-haspopup="dialog" onClick={()=>setHistoryPicker(true)}><CalendarDays/> Choose date</button></div></section>{taskList(days.get(day)||[],true)}</div>}
       {page==='Yearly Overview'&&<Yearly today={today} days={days} inspect={inspect}/>}
       {page==='Analytics & Reports'&&<Suspense fallback={<p role="status">Loading analytics…</p>}><Analytics data={data} run={run}/></Suspense>}
-      {page==='Friends & Challenges'&&<section className="card"><h2>Upcoming</h2><p className="empty">Friend requests, private groups, and challenges are coming to Daymark.</p></section>}
-      {page==='Settings'&&<div className="stack"><SettingsForm key={JSON.stringify([settings.name,settings.reminder,settings.time])} settings={settings} test={()=>run(()=>api.testReminder())} save={value=>run(()=>mutate({kind:'settings',settings:value}))}/>
+      {page==='Friends & Challenges'&&<Suspense fallback={<p role="status">Opening Friends & Challenges…</p>}><Social key={accountRevision} snapshot={data} openSettings={()=>navigate('Settings')} onSignIn={()=>setAccountRevision(value=>value+1)}/></Suspense>}
+      {page==='Settings'&&<div className="stack"><SettingsForm key={JSON.stringify([settings.name,settings.reminder])} settings={settings} save={value=>run(()=>mutate({kind:'settings',settings:value}))}/>
+        <Suspense fallback={null}><UsernameSettings key={accountRevision} open={()=>setAccountOpen(true)} snapshot={data} accountChanged={()=>setAccountRevision(value=>value+1)}/></Suspense>
         <ThemeSettings theme={settings.theme} busy={themeSaving} choose={next=>{
           setThemeSaving(true);
           run(async()=>{try {await mutate({kind:'theme',theme:next});} finally {setThemeSaving(false);}});
         }}/>
-        <WidgetSettings value={settings.widgets} save={async preferences=>{
+        <WidgetSettings value={settings.widgets} show={()=>run(()=>api.edgeWidget('show'))} save={async preferences=>{
           setError('');
           try {await mutate({kind:'widgetPreferences',preferences});}
           catch(err){setError(err instanceof Error?err.message:String(err));}
         }}/>
       </div>}
     </main>
+    {accountOpen&&<Suspense fallback={null}><Modal title="Welcome to Daymark" close={()=>{finishOnboarding();setAccountOpen(false);}}>
+      <AccountSetup close={()=>{setAccountOpen(false);setAccountRevision(value=>value+1);}}/>
+    </Modal></Suspense>}
+
     {historyPicker&&<Modal title="Choose a date" close={()=>setHistoryPicker(false)}>
       <Calendar today={today} days={days} selected={day} inspect={inspect}/>
       <div className="picker-footer"><button className="primary" onClick={()=>inspect(today)}>Go to Today</button></div>
@@ -128,7 +161,6 @@ function App() {
       <button className="primary delete-button" onClick={()=>run(async()=>{await mutate({kind:'deleteTask',id:taskToDelete.id});setTaskToDelete(undefined);})}><Trash2/> Delete task</button>
       {error&&<p className="form-error" role="alert">{error}</p>}
     </Modal>}
-    {reminder&&<Modal title="Daily reminder" close={()=>setReminder(false)}><SettingsForm settings={settings} onlyReminder test={()=>run(()=>api.testReminder())} save={value=>run(async()=>{await mutate({kind:'settings',settings:value});setReminder(false);})}/>{error&&<p className="form-error" role="alert">{error}</p>}</Modal>}
   </div>;
 }
 
@@ -155,16 +187,15 @@ function TaskList({rows,historical,change,edit,canEdit,emptyAction}:{rows:Record
     </li>)}</ul>:<div className="empty"><p>No tasks scheduled for this day.</p>{emptyAction&&<button className="secondary" onClick={emptyAction}><Plus/> Add a task</button>}</div>}</section>;
 }
 function Toggle({enabled,toggle}:{enabled:boolean;toggle:()=>void}) {
-  return <button type="button" className={'toggle '+(enabled?'enabled':'')} role="switch" aria-checked={enabled} aria-label="Daily reminder" onClick={toggle}><span/></button>;
+  return <button type="button" className={'toggle '+(enabled?'enabled':'')} role="switch" aria-checked={enabled} aria-label="Task reminders" onClick={toggle}><span/></button>;
 }
-function SettingsForm({settings,save,test,onlyReminder=false}:{settings:Settings;save:(value:Settings)=>void;test?:()=>void;onlyReminder?:boolean}) {
+function SettingsForm({settings,save}:{settings:Settings;save:(value:Settings)=>void}) {
   const [value,setValue]=useState(settings);
   const submit=(event:FormEvent)=>{event.preventDefault();save(value);};
-  return <form className={onlyReminder?'form':'card form'} onSubmit={submit}>
-    {!onlyReminder&&<><h2>Profile & reminders</h2><label>Display name<input value={value.name} maxLength={60} placeholder="Your name" onChange={event=>setValue({...value,name:event.target.value})}/></label></>}
-    <div className="card-heading"><span>Daily reminder</span><Toggle enabled={value.reminder} toggle={()=>setValue({...value,reminder:!value.reminder})}/></div>
-    <label>Reminder time<input type="time" required value={value.time} onChange={event=>setValue({...value,time:event.target.value})}/></label>
-    <div className="reminder-form-actions"><button className="primary" type="submit">Save settings</button>{test&&<button className="secondary" type="button" onClick={test}>Test reminder</button>}</div>
+  return <form className="card form" onSubmit={submit}>
+    <h2>Profile & reminders</h2><label>Display name<input value={value.name} maxLength={60} placeholder="Your name" onChange={event=>setValue({...value,name:event.target.value})}/></label>
+    <div className="card-heading"><span>Remind me every two hours</span><Toggle enabled={value.reminder} toggle={()=>setValue({...value,reminder:!value.reminder})}/></div>
+    <div className="reminder-form-actions"><button className="primary" type="submit">Save settings</button></div>
   </form>;
 }
 function TaskForm({task,today,save}:{task:Task|null;today:string;save:(task:TaskInput,includeEarlierThisMonth:boolean)=>void}) {
@@ -190,12 +221,12 @@ function TaskForm({task,today,save}:{task:Task|null;today:string;save:(task:Task
 function Modal({title,close,children}:{title:string;close:()=>void;children:ReactNode}) {
   return <dialog ref={node=>{if(node&&!node.open)node.showModal();}} onCancel={event=>{event.preventDefault();close();}} aria-label={title}><div className="card-heading"><h2>{title}</h2><button className="icon" aria-label="Close" onClick={close}><X/></button></div>{children}</dialog>;
 }
-function ReminderPopup({count,test}:{count:number;test:boolean}) {
+function ReminderPopup({count}:{count:number}) {
   const [error,setError]=useState(false);
   return <main className="reminder-popup" aria-label="Daymark reminder">
     <div className="reminder-icon"><Bell/></div>
     <div>
-      <h2>{test?'Test reminder':'Daymark reminder'}</h2>
+      <h2>Daymark reminder</h2>
       <p>{count===1?'You have 1 unfinished task today.':count>0?`You have ${count} unfinished tasks today.`:'You’re caught up for today.'}</p>
       <button className="primary" onClick={()=>void window.daymark?.openToday().catch(()=>setError(true))}>Open Today</button>
       {error&&<span className="form-error" role="alert">Couldn’t open Daymark.</span>}
@@ -208,5 +239,5 @@ const params=new URLSearchParams(window.location.search);
 if(params.has('widgets'))document.documentElement.classList.add('desktop-widget-window');
 if(params.has('reminder'))document.documentElement.dataset.theme=params.get('theme')||'forest';
 createRoot(document.getElementById('root')!).render(params.has('reminder')
-  ?<ReminderPopup count={Number(params.get('reminder'))} test={params.get('test')==='true'}/>
+  ?<ReminderPopup count={Number(params.get('reminder'))}/>
   :<App/>);
