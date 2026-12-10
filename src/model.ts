@@ -4,7 +4,7 @@ export type TaskInput = { title:string; category:string; schedule:Schedule; days
 export type Task = TaskInput & { id:string };
 export type RecordRow = { id:string; day:string; title:string; category:string; status:Status; completedAt?:string|null };
 export const widgetStyles = {normal:'Normal',glass:'Soft glass',mist:'Mist',midnight:'Midnight',paper:'Paper'} as const;
-export type WidgetPreferences = { enabled:boolean; startAtLogin:boolean; style:keyof typeof widgetStyles; width:number; height:number };
+export type WidgetPreferences = { enabled:boolean; mode:'off'|'desktop'|'always'; startAtLogin:boolean; style:keyof typeof widgetStyles; width:number; height:number; side:'left'|'right'; position:number|null };
 export type Theme = 'forest' | 'lavender' | 'glacier' | 'amber' | 'indigo' | 'neon' | 'graphite' | 'slate' | 'violet-horizon' | 'arctic-aurora' | 'emerald-dusk' | 'ember-sky' | 'moonlit-blossom' | 'aurora-tide' | 'golden-eclipse';
 export type Settings = { name:string; reminder:boolean; nextReminderAt:number; widgets:WidgetPreferences; theme:Theme };
 export type WorkspaceBackup = {data:{versions:unknown[];records:unknown[]};digest:string};
@@ -28,7 +28,7 @@ declare global {
       subscribe(callback:()=>void):()=>void;
       openMain(day?:string):Promise<void>;
       widgetSize(phase:'start'|'move'|'end',edge?:string):Promise<void>;
-      edgeWidget(command:'show'|'hide'|'expand'|'collapse'):Promise<void>;
+      edgeWidget(command:'expand'|'collapse'):Promise<void>;
       openToday():Promise<void>;
       onShowToday(callback:(day?:string)=>void):()=>void;
       onShowSettings(callback:()=>void):()=>void;

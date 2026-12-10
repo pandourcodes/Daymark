@@ -66,6 +66,12 @@ async function post<T>(path:string,body:object,token?:string):Promise<T> {
   return data as T;
 }
 
+async function signupFailure(reason:unknown):Promise<never> {
+  const allowed=await post<boolean>('/rest/v1/rpc/daymark_signup_open',{}).catch(()=>undefined);
+  if(allowed===false) throw Error('The online user limit has been reached. You can still use Daymark offline.');
+  throw reason;
+}
+
 function remember(value:Session) {
   localStorage.setItem(sessionKey,JSON.stringify({...value,expires_at:value.expires_at??Math.floor(Date.now()/1000)+(value.expires_in??3600)}));
   return value;
@@ -92,7 +98,10 @@ async function token() {
 
 export async function authenticate(mode:'guest'|'login'|'signup',email:string,password:string) {
   const path=mode==='login'?'/auth/v1/token?grant_type=password':'/auth/v1/signup';
-  const value=await post<Session>(path,mode==='guest'?{}:{email,password});
+  const value=await post<Session>(path,mode==='guest'?{}:{email,password}).catch(reason=>{
+    if(mode!=='login'&&reason instanceof ServiceError) return signupFailure(reason);
+    throw reason;
+  });
   if(!value.access_token) return false;
   localStorage.removeItem(profileKey);
   remember(value);
@@ -101,7 +110,10 @@ export async function authenticate(mode:'guest'|'login'|'signup',email:string,pa
 }
 export async function authenticateGoogle() {
   if(!url||!key||!window.daymark) throw Error('Google sign-in is unavailable.');
-  const value=await window.daymark.googleSignIn(url,key);
+  const value=await window.daymark.googleSignIn(url,key).catch(reason=>{
+    if(reason instanceof Error&&reason.message.includes('Google could not create a Daymark account.')) return signupFailure(reason);
+    throw reason;
+  });
   localStorage.removeItem(profileKey);
   remember(value);
   await initializeWorkspace(false);

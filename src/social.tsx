@@ -97,22 +97,41 @@ function FriendRow({friend,busy,act}:{friend:Friend;busy:boolean;act:Act}) {
   </div></div>;
 }
 
+const challengeSharing='Participants can see your daily task names and completion status while the challenge is active.';
+
+function ConfirmChallengeAction({text,label,confirm,cancel,busy}:{
+  text:string;label:string;confirm:()=>void;cancel:()=>void;busy:boolean;
+}) {
+  return <div className="social-confirm" role="group" aria-label={label}>
+    <p>{text}</p>
+    <div className="social-actions">
+      <button type="button" className="secondary" onClick={cancel}>Cancel</button>
+      <button type="button" className="primary" disabled={busy} onClick={confirm}>{label}</button>
+    </div>
+  </div>;
+}
+
 function ChallengeForm({busy,act}:{busy:boolean;act:Act}) {
   const [duration,setDuration]=useState('7');
+  const [review,setReview]=useState<{title:FormDataEntryValue|null;duration:number}>();
   return <form className="social-form" onSubmit={event=>{
     event.preventDefault();
     const fields=new FormData(event.currentTarget);
-    if(window.confirm('Create this challenge? Participants will see your daily task names and completion status while it is active.')) {
-      act('create',{title:fields.get('title'),duration:Number(duration==='custom'?fields.get('custom'):duration)});
-    }
+    if(!busy&&!review) setReview({title:fields.get('title'),duration:Number(duration==='custom'?fields.get('custom'):duration)});
+
   }}>
-    <label>Challenge name<input name="title" maxLength={60} required/></label>
-    <label>Duration<select value={duration} onChange={event=>setDuration(event.target.value)}>
+    <label>Challenge name<input name="title" maxLength={60} required disabled={Boolean(review)}/></label>
+    <label>Duration<select disabled={Boolean(review)} value={duration} onChange={event=>setDuration(event.target.value)}>
       <option value="1">One day</option><option value="7">One week</option>
       <option value="30">One month (30 days)</option><option value="custom">Custom days</option>
     </select></label>
-    {duration==='custom'&&<label>Number of days<input name="custom" type="number" min="1" max="90" required defaultValue="14"/></label>}
-    <button className="primary" disabled={busy}>Create challenge</button>
+    {duration==='custom'&&<label>Number of days<input name="custom" disabled={Boolean(review)} type="number" min="1" max="90" required defaultValue="14"/></label>}
+    <button className="primary" disabled={busy||Boolean(review)}>Create challenge</button>
+    {review&&<ConfirmChallengeAction text={challengeSharing} label="Confirm create" busy={busy} cancel={()=>setReview(undefined)} confirm={()=>{
+      setReview(undefined);
+      act('create',review);
+    }}/>}
+
   </form>;
 }
 
@@ -132,6 +151,7 @@ function InviteFriends({challenge,friends,busy,act}:{challenge:Challenge;friends
 function ChallengeCard({challenge,friends,today,busy,act}:{
   challenge:Challenge;friends:Friend[];today:string;busy:boolean;act:Act;
 }) {
+  const [review,setReview]=useState<'join'|'leave'>();
   const end=offset(challenge.start,challenge.duration-1);
   const ongoing=today<=end;
   return <article className="social-membership" aria-label={challenge.title}>
@@ -141,18 +161,19 @@ function ChallengeCard({challenge,friends,today,busy,act}:{
       <span className={'social-tag'+(ongoing?' ongoing':'')}>{ongoing?'Active':'Ended'}</span>
     </div>
     {!challenge.accepted?<div className="social-actions">
-      <button className="primary" disabled={busy||today>end} onClick={()=>{
-        if(window.confirm('Join this challenge? Participants will see your daily task names and completion status while it is active.')) act('join',{id:challenge.id});
-      }}>Join</button>
+      <button className="primary" disabled={busy||today>end||Boolean(review)} onClick={()=>setReview('join')}>Join</button>
       <button className="secondary" disabled={busy} onClick={()=>act('leave',{id:challenge.id})}>Decline</button>
     </div>:<>
       {challenge.owner&&friends.length>0&&today<=end&&<InviteFriends challenge={challenge} friends={friends} busy={busy} act={act}/>}
       {challenge.owner&&friends.length===0&&<p className="social-note">Add a friend before sending an invite.</p>}
-      <button className="secondary social-leave" disabled={busy} onClick={()=>{
-        const message=challenge.owner&&challenge.scores.length>1?'Leave this challenge? An accepted member will take over.':'Leave this challenge? Your score will be removed.';
-        if(window.confirm(message)) act('leave',{id:challenge.id});
-      }}>Leave challenge</button>
+      <button className="secondary social-leave" disabled={busy||Boolean(review)} onClick={()=>setReview('leave')}>Leave challenge</button>
     </>}
+    {review&&<ConfirmChallengeAction
+      text={review==='join'?challengeSharing:challenge.owner&&challenge.scores.length>1?'An accepted member will take over.':'Your score will be removed.'}
+      label={review==='join'?'Confirm join':'Confirm leave'} busy={busy} cancel={()=>setReview(undefined)} confirm={()=>{
+        setReview(undefined);
+        act(review,{id:challenge.id});
+      }}/>}
   </article>;
 }
 

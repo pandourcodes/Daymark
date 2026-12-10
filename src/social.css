@@ -94,3 +94,6 @@ details.social-challenge summary {cursor:pointer}
 .social-challenge[open] .social-detail-icon {transform:rotate(180deg)}
 .social-friend-progress {color:var(--ink);margin-left:auto;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.social-detail-icon{transition:none}}
+
+.social-confirm {grid-column:1/-1;flex-basis:100%;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:12px 14px;margin-top:6px;border:1px solid var(--line);border-radius:10px;background:var(--control);}
+.social-confirm p {flex:1 1 230px;margin:0;color:var(--muted);}

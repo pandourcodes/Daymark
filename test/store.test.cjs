@@ -130,3 +130,28 @@ test('reminder enablement sets a two-hour timer while other settings retain it',
   assert.ok(save('Daymark',true).nextReminderAt>=enabled.nextReminderAt);
   store.close();
 });
+
+test('same-day category edits update every status and repair stale records without rewriting History',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'daymark-category-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const filename=path.join(dir,'workspace.sqlite');
+  const today='2026-12-10', yesterday='2026-12-09';
+  let store=openStore(filename);
+  const statuses=['pending','completed','incomplete'];
+  const ids=statuses.map(status=>save(store,yesterday,{title:status}).tasks.find(task=>task.title===status).id);
+  for(const [i,status] of statuses.entries()){
+    const id=ids[i];
+    const initial=store.apply({kind:'status',id,day:today,status},today).records.find(row=>row.id===id&&row.day===today);
+    const edited=store.apply({kind:'saveTask',id,task:{...task,title:status,category:'Study'}},today);
+    assert.deepEqual(edited.records.find(row=>row.id===id&&row.day===today),{...initial,category:'Study'});
+  }
+  store.close();
+  const db=new (require('node:sqlite').DatabaseSync)(filename);
+  db.prepare('UPDATE records SET category=? WHERE day=?').run('Personal',today);
+  db.close();
+  store=openStore(filename);
+  const {records}=store.apply(undefined,today);
+  assert.ok(records.filter(row=>row.day===today).every(row=>row.category==='Study'));
+  assert.ok(records.filter(row=>row.day===yesterday).every(row=>row.category==='Reading'));
+  store.close();
+});

@@ -14,8 +14,7 @@ svg{width:20px;height:20px;flex:none}
 .shell{min-height:100vh;display:grid;grid-template-columns:clamp(218px,18.2vw,304px) minmax(0,1fr)}
 .sidebar{position:sticky;top:0;height:100vh;background:var(--sidebar);color:var(--sidebar-text);border-right:1px solid var(--line);overflow:hidden;display:flex;flex-direction:column}
 .brand{display:flex;align-items:center;gap:12px;margin:30px 13.5% 44px;font-size:29px;font-weight:800;letter-spacing:-.065em}
-.brand span{width:45px;height:45px;border-radius:11px;background:var(--brand);color:var(--on-brand);display:grid;place-items:center}
-.brand svg{width:29px;height:29px}
+.brand img{width:45px;height:45px;flex:none;border-radius:11px;object-fit:cover}
 nav{display:grid;gap:8px;padding:0 6%}
 nav button{display:flex;align-items:center;text-align:left;gap:clamp(12px,1.4vw,26px);min-height:54px;padding:9px 10%;border-radius:15px;font-size:clamp(14px,1.16vw,19px);white-space:nowrap}
 nav button svg{width:25px;height:25px}

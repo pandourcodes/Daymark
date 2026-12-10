@@ -16,3 +16,11 @@
 - [x] Daymark 0.4.6 — My Day uses a fixed gray, red, and green activity palette. Completion times use light badges in Paper. Verified rendered colors across all five widget appearances.
 
 - [x] Daymark 0.4.7 — Task reminders now check every two hours while enabled and show a sidebar popup with a short chime when tasks are unfinished. Verified the scheduler and Windows popup.
+
+- [x] Daymark 0.4.8 — Added the Daymark logo to the app, system tray, and Windows packaging. The branded setup executable wraps the MSI to retain the existing upgrade path.
+
+- [x] Daymark 0.4.9 — Same-day category edits now update Today for tasks in every completion state. Existing stale categories are reconciled for today, and past snapshots and completion times are preserved.
+
+- My Day now appears on the Windows desktop, opens from a logo tab, and remembers the edge and vertical position selected with its drag grip. Settings controls whether the widget appears. Verified foreground-helper output and the Electron widget flow.
+
+- My Day supports Desktop only, Always show, and Off. The Supabase beta caps online accounts at 100 and preserves existing sign-in and offline access.

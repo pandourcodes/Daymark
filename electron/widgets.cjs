@@ -1,4 +1,4 @@
-const defaults = {enabled:false,startAtLogin:true,style:'normal',width:448,height:854};
+const defaults = {enabled:false,mode:'off',startAtLogin:true,style:'normal',width:448,height:854,side:'right',position:null};
 
 const minWidth=320, minHeight=420;
 const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -6,38 +6,50 @@ const edges=new Set(['n','ne','e','se','s','sw','w','nw']);
 
 function withWidgetDefaults(value) {
   if (!value || typeof value !== 'object') return {...defaults};
+  const mode=['off','desktop','always'].includes(value.mode)?value.mode:
+    value.enabled===true&&(!Array.isArray(value.kinds)||value.kinds.length>0)?'desktop':'off';
   return {
-    enabled:value.enabled === true && (!Array.isArray(value.kinds) || value.kinds.length > 0),
+    mode,enabled:mode!=='off',
     startAtLogin:value.startAtLogin !== false,
     style:['normal','glass','mist','midnight','paper'].includes(value.style)?value.style:defaults.style,
     width:Number.isInteger(value.width)?clamp(value.width,minWidth,1600):defaults.width,
-    height:Number.isInteger(value.height)?clamp(value.height,minHeight,1600):defaults.height
+    height:Number.isInteger(value.height)?clamp(value.height,minHeight,1600):defaults.height,
+    side:value.side==='left'?'left':'right',
+    position:Number.isFinite(value.position)?clamp(value.position,0,1):null
   };
 }
 
-function createWidgets({screen,createWindow,onError=console.error}) {
-  let window, ready=false, expanded=false, hidden=false, suspended=false;
+function createWidgets({screen,createWindow,initialDesktop=false,onHandle=()=>{},onError=console.error}) {
+  let window, ready=false, expanded=false, desktop=initialDesktop;
   let appearance=defaults, drag;
-  function bounds() {
+  const tabSize=54;
+  function bounds(placement=appearance) {
     const area=screen.getPrimaryDisplay().workArea;
     const top=Math.min(32,Math.floor(area.height/10));
     const width=Math.min(expanded?appearance.width:54,area.width);
-    const height=Math.min(expanded?appearance.height:200,area.height-top);
-    return {x:area.x+area.width-width,y:area.y+top,width,height};
+    const height=Math.min(expanded?appearance.height:tabSize,area.height-top);
+    const track=Math.max(0,area.height-tabSize);
+    const offset=placement.position===null?top:Math.round(track*placement.position);
+    return {x:placement.side==='left'?area.x:area.x+area.width-width,
+      y:area.y+Math.min(offset,area.height-height),width,height};
+  }
+  function handleOf(win) {
+    if(!win||win.isDestroyed()) return 0n;
+    const handle=win.getNativeWindowHandle();
+    return handle.length>=8?handle.readBigUInt64LE():BigInt(handle.readUInt32LE());
   }
   function close() {
     if(window && !window.isDestroyed()) window.destroy();
   }
   function sync(preferences) {
     appearance=withWidgetDefaults(preferences);
-    if(!preferences.enabled) {
-      hidden=false;
+    if(!appearance.enabled) {
       close();
       return;
     }
-    if(hidden) return;
     if(window) {
       window.setBounds(bounds());
+      updateVisibility();
       return;
     }
     const {win,loaded}=createWindow({
@@ -45,9 +57,11 @@ function createWidgets({screen,createWindow,onError=console.error}) {
       resizable:false,movable:false,skipTaskbar:true,alwaysOnTop:true,hasShadow:false
     },{widgets:'edge'});
     window=win;
+    onHandle(handleOf(win));
     win.once('closed',()=>{
       if(window===win) {
         window=undefined;
+        onHandle(0n);
         ready=false;
         expanded=false;
         drag=undefined;
@@ -56,27 +70,35 @@ function createWidgets({screen,createWindow,onError=console.error}) {
     void loaded.then(()=>{
       if(window!==win || win.isDestroyed()) return;
       ready=true;
-      if(!suspended) win.showInactive();
+      updateVisibility();
     }).catch(error=>{
       if(win.isDestroyed()) return;
       win.destroy();
       onError(error);
     });
   }
+  function updateVisibility() {
+    if(!window||!ready) return;
+    if(appearance.mode==='always'||desktop) {
+      if(!window.isVisible()) window.showInactive();
+    } else {
+      drag=undefined;
+      if(window.isVisible()) window.hide();
+    }
+  }
   return {
     sync,close,
-    suspend(value) {
-      if(suspended===value) return;
-      suspended=value;
-      if(!window||!ready) return;
-      if(suspended) {drag=undefined;window.hide();}
-      else window.showInactive();
+    nativeHandle:()=>handleOf(window),
+    desktopFocus(isDesktop,owner) {
+      const ownHandle=handleOf(window);
+      desktop=isDesktop||Boolean(desktop&&owner!==0n&&owner===ownHandle);
+      updateVisibility();
     },
     hasSender:sender=>Boolean(window && !window.isDestroyed() && window.webContents===sender),
     dragSize(phase,edge) {
-      if(!window||!expanded||suspended) return;
+      if(!window||!expanded||(appearance.mode!=='always'&&!desktop)) return;
       if(phase==='start') {
-        if(!edges.has(edge)) throw Error('Invalid resize edge.');
+        if(edge!=='position'&&!edges.has(edge)) throw Error('Invalid resize edge.');
         drag={edge,start:screen.getCursorScreenPoint(),bounds:window.getBounds()};
         return;
       }
@@ -85,6 +107,19 @@ function createWidgets({screen,createWindow,onError=console.error}) {
       const cursor=screen.getCursorScreenPoint();
       const area=screen.getPrimaryDisplay().workArea;
       const {edge:side,start,bounds:initial}=drag;
+      if(side==='position') {
+        const placement={
+          side:cursor.x<area.x+area.width/2?'left':'right',
+          position:clamp((cursor.y-area.y-tabSize/2)/Math.max(1,area.height-tabSize),0,1)
+        };
+        window.setBounds(bounds(placement));
+        if(phase==='end') {
+          drag=undefined;
+          appearance={...appearance,...placement};
+          return placement;
+        }
+        return;
+      }
       const right=initial.x+initial.width, bottom=initial.y+initial.height;
       const dx=cursor.x-start.x, dy=cursor.y-start.y;
       const x=side.includes('w')?clamp(initial.x+dx,Math.max(area.x,right-1600),right-Math.min(minWidth,initial.width)):initial.x;
@@ -106,15 +141,6 @@ function createWidgets({screen,createWindow,onError=console.error}) {
       drag=undefined;
       expanded=value;
       if(window) window.setBounds(bounds());
-    },
-    hide() {
-      hidden=true;
-      close();
-    },
-    show(preferences) {
-      hidden=false;
-      sync(preferences);
-      if(!suspended && ready && !window?.isVisible()) window?.showInactive();
     }
   };
 }

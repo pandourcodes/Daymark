@@ -42,8 +42,11 @@ function googleSignIn({ origin, key, openBrowser, signal, request = fetch }) {
       const code=callback.searchParams.get('code');
       if (!code || !/^[A-Za-z0-9_-]{16,1024}$/.test(code)) {
         if (callback.searchParams.has('error')) {
-          res.writeHead(400,headers).end('Google sign-in was canceled or denied. Return to Daymark.');
-          finish(Error('Google sign-in was canceled or denied.'));
+          const description=callback.searchParams.get('error_description')||'';
+          const cannotCreate=/database error saving new user|daymark online signup limit reached/i.test(description);
+          const message=cannotCreate?'Google could not create a Daymark account.':'Google sign-in was canceled or denied.';
+          res.writeHead(400,headers).end(message+' Return to Daymark.');
+          finish(Error(message));
         } else {
           res.writeHead(400,headers).end('Missing Google sign-in code.');
         }

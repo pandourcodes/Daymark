@@ -10,6 +10,7 @@ const Social = lazy(()=>import('./social').then(module=>({default:module.Friends
 const UsernameSettings = lazy(()=>import('./social').then(module=>({default:module.SocialUsernameSettings})));
 const Analytics = lazy(()=>import('./analytics').then(module=>({default:module.Analytics})));
 import { categories, daysOf, longDate, monthStart, offset, schedules, streaks, tally, weekdays, type Action, type RecordRow, type Settings, type Snapshot, type Status, type Task, type TaskInput } from './model';
+import logo from '../build/logo.png';
 import './styles.css';
 import './themes.css';
 
@@ -99,7 +100,7 @@ function App() {
   const feedback=error&&<div className="notice" role="alert">{error}<button className="icon" aria-label="Dismiss error" onClick={()=>setError('')}><X/></button></div>;
   if(widgetKinds) return <DesktopWidgets today={today} preferences={settings.widgets} days={days} mutate={mutate} open={day=>run(()=>api.openMain(day))} command={api.edgeWidget} resize={api.widgetSize} error={feedback}/>;
   return <div className="shell">
-    <aside className="sidebar"><div className="brand"><span><Check strokeWidth={3.6}/></span>Daymark</div>
+    <aside className="sidebar"><div className="brand"><img src={logo} alt="" width={45} height={45}/>Daymark</div>
       <nav aria-label="Main navigation">{nav.map(([label,Icon])=><button key={label} aria-current={page===label?'page':undefined} className={page===label?'active':''} onClick={()=>navigate(label)}><Icon/><span>{label}</span></button>)}</nav>
       <div className="landscape" aria-hidden="true"><i/><i/><i/><i/><b/><b/></div>
     </aside>
@@ -140,7 +141,7 @@ function App() {
           setThemeSaving(true);
           run(async()=>{try {await mutate({kind:'theme',theme:next});} finally {setThemeSaving(false);}});
         }}/>
-        <WidgetSettings value={settings.widgets} show={()=>run(()=>api.edgeWidget('show'))} save={async preferences=>{
+        <WidgetSettings value={settings.widgets} save={async preferences=>{
           setError('');
           try {await mutate({kind:'widgetPreferences',preferences});}
           catch(err){setError(err instanceof Error?err.message:String(err));}

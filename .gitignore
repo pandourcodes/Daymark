@@ -24,3 +24,5 @@ electron/DaymarkWidgetHost.exe
 *.log
 .cache/
 coverage/
+electron/DaymarkDesktopForeground.exe
+build/generated/

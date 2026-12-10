@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent, type FormEvent, type ReactNode } from 'react';
-import { CalendarDays, Check, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronLeft, ChevronRight, GripVertical, Plus, X } from 'lucide-react';
 import { color, longDate, offset, parse, streaks, tally, widgetStyles, type Action, type RecordRow, type WidgetPreferences } from './model';
+import logo from '../build/logo.png';
 import './desktop-widgets.css';
 
-type Command = 'expand' | 'collapse' | 'hide';
+type Command = 'expand' | 'collapse';
 type Props = {
   preferences:WidgetPreferences;
   today:string;
@@ -62,7 +63,7 @@ export function DesktopWidgets({today,preferences,days,mutate,open,command,resiz
   const timer=useRef<number|undefined>(undefined);
   const day=selected||today;
   const rows=days.get(day)||[];
-  const daily=tally(rows), current=tally(days.get(today)||[]);
+  const daily=tally(rows);
   const streak=streaks(days,today);
   const allRows=[...days.values()].flat();
   const activity=tally(allRows);
@@ -124,7 +125,7 @@ export function DesktopWidgets({today,preferences,days,mutate,open,command,resiz
       } finally { setBusy(false); }
     });
   }
-  return <main className={'edge-widget'+(expanded?' expanded':'')} data-style={preferences.style} aria-label="My Day widget"
+  return <main className={'edge-widget'+(expanded?' expanded':'')} data-style={preferences.style} data-side={preferences.side} aria-label="My Day widget"
     onMouseEnter={()=>{hovered.current=true;expand();}} onMouseLeave={leave}
     onKeyDown={event=>{if(event.key==='Escape'){
       if(dateDraft!==undefined) { closeDatePicker(); return; }
@@ -132,10 +133,11 @@ export function DesktopWidgets({today,preferences,days,mutate,open,command,resiz
     }}}>
     <button type="button" className="edge-handle" aria-expanded={expanded} aria-label="Expand My Day"
       tabIndex={expanded?-1:0} onClick={expand}>
-      <ChevronLeft size={16}/><strong>{current.complete}/{current.total}</strong>
-      <span>🔥 {streak.current}</span><small>DAY</small>
+      <img src={logo} alt="" width={40} height={40}/>
     </button>
-    {expanded&&['n','ne','e','se','s','sw','w','nw'].map(edge=><div key={edge} className={'edge-resize edge-resize-'+edge}
+    {expanded&&['n','ne','e','se','s','sw','w','nw','position'].map(edge=><div key={edge}
+      className={edge==='position'?'edge-move':'edge-resize edge-resize-'+edge}
+      title={edge==='position'?'Drag to move My Day to either desktop edge':undefined}
       onPointerDown={event=>{
         if(event.button!==0||resizing.current!==undefined) return;
         event.preventDefault();
@@ -150,12 +152,11 @@ export function DesktopWidgets({today,preferences,days,mutate,open,command,resiz
           void resize('move').catch(()=>{});
         });
       }}
-      onPointerUp={endResize} onPointerCancel={endResize} onLostPointerCapture={endResize}/>)}
+      onPointerUp={endResize} onPointerCancel={endResize} onLostPointerCapture={endResize}>{edge==='position'&&<GripVertical size={16} aria-hidden="true"/>}</div>)}
     <div className="edge-body" inert={!expanded}>
       <header className="edge-header"><h1>MY DAY</h1><div>
         <button aria-pressed={pinned} onClick={()=>{setPinned(!pinned);}}> {pinned?'Unpin':'Pin'}</button>
         <button onClick={()=>{setHistory(!history);setAdding(false);setDateDraft(undefined);}}>{history?'Back':'History'}</button>
-        <button aria-label="Hide My Day temporarily" title="Hide My Day temporarily" onClick={()=>run(()=>command('hide'))}><X size={15}/></button>
       </div></header>
       {!history&&<div className="edge-date">
         <button aria-label="Previous day" onClick={()=>date(offset(day,-1))}><ChevronLeft size={15}/></button>
@@ -201,7 +202,7 @@ export function DesktopWidgets({today,preferences,days,mutate,open,command,resiz
   </main>;
 }
 
-export function WidgetSettings({value,save,show}:{value:WidgetPreferences;save:(value:WidgetPreferences)=>Promise<void>;show:()=>void}) {
+export function WidgetSettings({value,save}:{value:WidgetPreferences;save:(value:WidgetPreferences)=>Promise<void>}) {
   const [busy,setBusy]=useState(false);
   async function change(patch:Partial<WidgetPreferences>) {
     setBusy(true);
@@ -209,10 +210,17 @@ export function WidgetSettings({value,save,show}:{value:WidgetPreferences;save:(
     finally { setBusy(false); }
   }
   return <section className="card edge-settings-card">
-    <div className="card-heading"><h2>My Day widget</h2>{value.enabled&&<button className="secondary" onClick={show}>Show widget</button>}</div>
-    <p>Hover over the desktop tab to open My Day. Drag any edge or corner to resize it.</p>
+    <div className="card-heading"><h2>My Day widget</h2></div>
+    <p>Hover over the Daymark logo to open My Day. Use the grip to move it to either edge, or drag a corner to resize.</p>
     <div className="edge-settings">
-      <label><input type="checkbox" checked={value.enabled} disabled={busy} onChange={event=>void change({enabled:event.target.checked})}/> Show on the desktop</label>
+      <fieldset className="edge-customize">
+        <legend>Visibility</legend>
+        <div className="widget-visibility">
+          {([['desktop','Desktop only'],['always','Always show'],['off','Off']] as const).map(([mode,label])=>
+            <button type="button" key={mode} className="secondary" aria-pressed={value.mode===mode} disabled={busy}
+              onClick={()=>void change({mode,enabled:mode!=='off'})}>{label}</button>)}
+        </div>
+      </fieldset>
       <label><input type="checkbox" checked={value.startAtLogin} disabled={busy||!value.enabled} onChange={event=>void change({startAtLogin:event.target.checked})}/> Start at Windows sign-in</label>
       <fieldset className="edge-customize">
         <legend>Appearance</legend>

@@ -1,6 +1,6 @@
 {
   "name": "daymark",
-  "version": "0.4.7",
+  "version": "0.4.11",
   "private": true,
   "description": "Daymark daily tasks and consistency tracker",
   "author": "Daymark",
@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "start": "electron .",
-    "build": "tsc --noEmit && vite build",
+    "build": "node electron/build-desktop-foreground.cjs && tsc --noEmit && vite build",
     "test": "node --test test/*.test.cjs",
     "dist": "npm run build && electron-builder --win msi --x64"
   },
@@ -45,13 +45,21 @@
     },
     "files": [
       "dist/**",
+      "build/logo.png",
       "electron/*.cjs",
       "!node_modules/**",
-      "package.json"
+      "package.json",
+      "!electron/build-desktop-foreground.cjs"
     ],
     "directories": {
       "output": "release/installer"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "build/generated/DaymarkDesktopForeground.exe",
+        "to": "DaymarkDesktopForeground.exe"
+      }
+    ]
   },
   "overrides": {
     "tar": "^8.1.7"

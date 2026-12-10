@@ -8,8 +8,12 @@ let googleAttempt;
 const { openStore } = require('./store.cjs');
 const { checkReminder } = require('./reminders.cjs');
 const { createWidgets } = require('./widgets.cjs');
+const {watchDesktop}=require('./desktop-foreground.cjs');
+let desktopWatch;
 let store, workspaceId=null, main, tray, timer, reminderWindow, widgets, quitting = false, currentDay;
 const renderer = path.join(__dirname,'../dist/index.html');
+const logo = path.join(__dirname,'../build/logo.png');
+const appId=app.isPackaged?'app.daymark.desktop':'app.daymark.desktop.dev';
 const onlineSmoke = process.argv.includes('--social-smoke-test');
 const googleSmoke = process.argv.includes('--google-smoke-test');
 const smoke = googleSmoke || onlineSmoke || process.argv.includes('--smoke-test');
@@ -18,7 +22,7 @@ const backgroundLaunch=process.argv.includes('--daymark-background');
 
 function createWindow(options, query = {}) {
   const win = new BrowserWindow({
-    backgroundColor:'#f8f6f2',show:false,...options,
+    backgroundColor:'#f8f6f2',show:false,icon:logo,...options,
     webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:!smoke}
   });
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -45,8 +49,21 @@ function setWidgetLogin(openAtLogin) {
   if (process.platform!=='win32' || !app.isPackaged) return;
   app.setLoginItemSettings({name:'Daymark',path:process.execPath,args:['--daymark-background'],openAtLogin});
 }
+function syncWidgets(preferences) {
+  if(quitting) return;
+  const desktopOnly=preferences.mode==='desktop'||(preferences.mode===undefined&&preferences.enabled);
+  if(!smoke && desktopOnly && !desktopWatch) {
+    desktopWatch=watchDesktop(widgets.desktopFocus);
+    desktopWatch?.exclude(widgets.nativeHandle());
+  } else if(!desktopOnly && desktopWatch) {
+    desktopWatch.stop();
+    desktopWatch=undefined;
+    widgets.desktopFocus(false,0n);
+  }
+  widgets.sync(preferences);
+}
 function refreshWidgets() {
-  if (!quitting) widgets.sync(store.apply().settings.widgets);
+  if(!quitting) syncWidgets(store.apply().settings.widgets);
 }
 function authorized(event) {
   if (event.senderFrame?.parent || (![main,reminderWindow].some(win=>win && !win.isDestroyed() && win.webContents===event.sender) && !widgets.hasSender(event.sender))) throw Error('Unknown window.');
@@ -103,9 +120,9 @@ else app.whenReady().then(async()=>{
   }
   const workspacePath=id=>path.join(root,id?'account-'+id+'.sqlite':'daymark.sqlite');
   store=openStore(workspacePath(workspaceId));
-  app.setAppUserModelId('app.daymark.desktop');
+  app.setAppUserModelId(appId);
   Menu.setApplicationMenu(null);
-  widgets=createWidgets({screen,createWindow});
+  widgets=createWidgets({screen,createWindow,initialDesktop:smoke,onHandle:handle=>desktopWatch?.exclude(handle)});
   function mainOnly(event) {
     authorized(event);
     if(event.sender!==main.webContents) throw Error('Open Daymark to manage accounts.');
@@ -164,7 +181,7 @@ else app.whenReady().then(async()=>{
     if (!smoke && action?.kind==='widgetPreferences') {
       const nextLogin=widgetLoginEnabled(result.settings.widgets);
       if (nextLogin!==previousLogin) setWidgetLogin(nextLogin);
-      widgets.sync(result.settings.widgets);
+      syncWidgets(result.settings.widgets);
     }
     if (action?.kind) for (const win of BrowserWindow.getAllWindows()) if(win.webContents!==event.sender) win.webContents.send('daymark:refresh');
     if (!smoke && action?.kind) setImmediate(runCheck);
@@ -198,13 +215,8 @@ else app.whenReady().then(async()=>{
   });
   ipcMain.handle('daymark:edge-widget',(event,command)=>{
     authorized(event);
-    if (command==='show' && event.sender===main.webContents) {
-      widgets.show(store.apply().settings.widgets);
-      return;
-    }
     if (!widgets.hasSender(event.sender)) throw Error('Unknown widget.');
-    if (command==='hide') widgets.hide();
-    else if (command==='expand' || command==='collapse') widgets.resize(command==='expand');
+    if (command==='expand' || command==='collapse') widgets.resize(command==='expand');
     else throw Error('Invalid widget command.');
   });
   ipcMain.handle('daymark:widget-size',(event,phase,edge)=>{
@@ -233,9 +245,16 @@ else app.whenReady().then(async()=>{
     return !result.canceled && Boolean(result.filePath);
   });
   main=windowFor({title:'Daymark',width:1480,height:880,minWidth:880,minHeight:590},{},win=>{if(!backgroundLaunch)win.show();});
-  // Native controls can take focus while Daymark is still visible.
-  for (const event of ['show','restore']) main.on(event,()=>widgets.suspend(true));
-  for (const event of ['hide','minimize']) main.on(event,()=>widgets.suspend(false));
+  if(process.platform==='win32') {
+    const appPath=app.getAppPath();
+    main.setAppDetails({
+      appId,
+      appIconPath:app.isPackaged?process.execPath:path.join(appPath,'build','icon.ico'),
+      relaunchCommand:'"'+process.execPath+'"'+(app.isPackaged?'':' "'+appPath+'"'),
+      relaunchDisplayName:'Daymark'
+    });
+  }
+  main.on('focus',()=>widgets.desktopFocus(false,0n));
   if (smoke) {
     main.webContents.on('console-message',event=>{if(event.level==='error') console.error(event.message);});
     main.webContents.on('did-fail-load',()=>app.exit(1));
@@ -338,6 +357,11 @@ else app.whenReady().then(async()=>{
             duration.value='1';
             duration.dispatchEvent(new Event('change',{bubbles:true}));
             (await waitFor(()=>[...document.querySelectorAll('.social-panel button')].find(button=>button.textContent==='Create challenge'))).click();
+            const reviewButton=label=>[...document.querySelectorAll('.social-confirm button')].find(button=>button.textContent===label);
+            (await waitFor(()=>reviewButton('Cancel'))).click();
+            await waitFor(()=>!title.disabled&&title.value==='App smoke challenge');
+            (await waitFor(()=>[...document.querySelectorAll('.social-panel button')].find(button=>button.textContent==='Create challenge'))).click();
+            (await waitFor(()=>reviewButton('Confirm create'))).click();
             const challengeCard=await waitFor(()=>document.querySelector('.social-membership[aria-label="App smoke challenge"]'));
             if(!challengeCard.textContent.includes('App smoke challenge')||!challengeCard.textContent.includes('Leave challenge')||challengeCard.textContent.includes('Share my task details')) throw Error('Challenge membership did not show its name and leave control.');
             tab('Leaderboard').click();
@@ -351,6 +375,7 @@ else app.whenReady().then(async()=>{
             (await waitFor(()=>document.querySelector('.social-task-row'))).closest('details').open=true;
             tab('Challenges').click();
             (await waitFor(()=>document.querySelector('.social-membership .social-leave'))).click();
+            (await waitFor(()=>[...document.querySelectorAll('.social-confirm button')].find(button=>button.textContent==='Confirm leave'))).click();
             await waitFor(()=>!document.querySelector('.social-membership'));
 
             tab('Friend activity').click();
@@ -486,19 +511,21 @@ else app.whenReady().then(async()=>{
             finally {page.dataset.theme=originalTheme;widget.dataset.style=originalStyle;}
           }));
         })()`);
-        main.showInactive();
-        if(dock.isVisible()) throw Error('My Day still covers the visible app.');
+        main.emit('focus');
+        if(dock.isVisible()) throw Error('My Day still covers the focused app.');
         main.emit('blur');
         if(dock.isVisible()) throw Error('My Day reappeared when a native control took focus.');
-        main.hide();
+        widgets.desktopFocus(true,0n);
         if(!dock.isVisible()||dock.getBounds().width<=54) throw Error('My Day did not restore its expanded state.');
+        widgets.desktopFocus(false,0n);
+        if(dock.isVisible()) throw Error('My Day stayed visible over another app.');
+        widgets.desktopFocus(true,0n);
+        if(!dock.isVisible()) throw Error('My Day did not return to the desktop.');
         const closed=new Promise(resolve=>dock.once('closed',resolve));
-        void dock.webContents.executeJavaScript(`document.querySelector('[aria-label="Hide My Day temporarily"]').click()`).catch(()=>{});
-        await closed;
+        store.apply({kind:'widgetPreferences',preferences:{...preferences,enabled:false}});
         refreshWidgets();
-        if (BrowserWindow.getAllWindows().some(win=>widgets.hasSender(win.webContents))) throw Error('My Day reopened after hiding.');
-        widgets.show(preferences);
-        if (!BrowserWindow.getAllWindows().some(win=>widgets.hasSender(win.webContents))) throw Error('My Day did not restore.');
+        await closed;
+        if (BrowserWindow.getAllWindows().some(win=>widgets.hasSender(win.webContents))) throw Error('My Day stayed open after disabling.');
         const snapshot=store.apply();
         store.apply({kind:'saveTask',task:{title:'Reminder smoke task',category:'Personal',schedule:'once',days:[],date:snapshot.today}});
         const due=Date.now()-1;
@@ -514,23 +541,17 @@ else app.whenReady().then(async()=>{
         runCheck();
         if(reminderWindow) throw Error('The reminder repeated before its next interval.');
         console.log('Two-hour reminder popup and repeat scheduling passed.');
-        console.log('My Day theme sync, expansion, pin, History date picker, task creation, completion, hide and restore passed.');
+        console.log('My Day theme sync, expansion, pin, History date picker, task creation, completion, desktop visibility and disabling passed.');
         app.exit(0);
       } catch (error) { console.error(error); app.exit(1); }
     });
     setTimeout(()=>app.exit(1),googleSmoke?145000:20000).unref();
     return;
   }
-  const icon=Buffer.alloc(24*24*4);
-  for(let y=0;y<24;y++) for(let x=0;x<24;x++){
-    const p=(y*24+x)*4, tick=(x>=5&&x<=11&&Math.abs(y-x-5)<2)||(x>=10&&x<=19&&Math.abs(y+x-26)<2);
-    icon.set(tick?[255,255,255,255]:[32,104,52,255],p);
-  }
-  tray=new Tray(nativeImage.createFromBitmap(icon,{width:24,height:24}));
+  tray=new Tray(nativeImage.createFromPath(logo).resize({width:32,height:32}));
   tray.setToolTip('Daymark');
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:'Open Daymark',click:showMain},
-    {label:'Show My Day widget',click:()=>widgets.show(store.apply().settings.widgets)},
     {label:'Widget settings',click:()=>{showMain();main.webContents.send('daymark:show-settings');}},
     {label:'Quit Daymark',click:()=>app.quit()}
   ]));
@@ -546,4 +567,4 @@ else app.whenReady().then(async()=>{
   runCheck();
 }).catch(error=>{console.error(error);app.exit(1);});
 app.on('second-instance',(_event,args)=>{if(main&&!args.includes('--daymark-background'))showMain();});
-app.on('before-quit',()=>{quitting=true;googleAttempt?.abort();clearInterval(timer);widgets?.close();});
+app.on('before-quit',()=>{quitting=true;googleAttempt?.abort();clearInterval(timer);desktopWatch?.stop();widgets?.close();});

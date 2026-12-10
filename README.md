@@ -6,7 +6,7 @@ Daymark is a Windows desktop app for recurring tasks and daily consistency. It w
 
 - Schedule one-time, daily, weekday, weekend, or custom recurring tasks. Review and correct earlier days without changing the original schedule.
 - Track streaks and completion in monthly and yearly heatmaps. Export monthly reports as PNG images.
-- Open tasks and activity from the My Day desktop widget. Drag an edge or corner to resize it, and choose one of five appearances in Settings.
+- Hover over the Daymark logo on the Windows desktop to open My Day. Use the grip to move it along either edge, or drag a corner to resize it. Choose one of five appearances in Settings.
 - Get a desktop reminder every two hours when today’s tasks are unfinished. Reminders work while Daymark is open or running in the Windows tray.
 - Compare progress with friends in private challenges. Friend Activity is opt-in outside shared active challenges.
 
@@ -23,7 +23,7 @@ npm start
 
 The app starts with an empty workspace. Create a recurring task under **Tasks & Schedules**, or enable the desktop widget under **Settings → My Day widget**.
 
-Run `npm start -- --smoke-test` after building to exercise Electron, the task workflow, the widget, and reminder delivery with isolated data. Run `npm run dist` to build an unsigned per-user Windows x64 MSI under `release/installer`. Packaging may download Electron and installer tooling.
+Run `npm start -- --smoke-test` after building to exercise Electron, the task workflow, the widget, and reminder delivery with isolated data. Run `npm run dist` to build an unsigned per-user Windows x64 MSI under `release/installer`. Packaging may download Electron and installer tooling. The branded setup executable wraps the same MSI. To build it with NSIS, compile `build/setup.nsi` with `APP_VERSION` set to the package version and `LOGO_PATH`, `MSI_PATH`, and `SETUP_PATH` set to absolute Windows paths for the icon, MSI, and output EXE.
 
 ## Architecture
 
@@ -41,3 +41,7 @@ Run `npm start -- --smoke-test` after building to exercise Electron, the task wo
 5. Rebuild and test with separate accounts. `npm start -- --social-smoke-test` uses isolated local data and creates a guest account on the configured project. Use a development project for this check.
 
 Registered accounts have separate local workspaces and private task backups. Guest and offline workspaces stay on the device. Inside an active challenge, accepted members can see each other’s shared daily task names and progress. Scores come from participants’ local task data and are intended for friendly competition.
+
+### Optional online account limit
+
+Apply [the signup limit migration](supabase/signup-limit.sql) to a dedicated Daymark Supabase project to cap online accounts at 100. Registered and guest accounts share the cap. Existing accounts can keep signing in, and offline mode remains available. The cap covers account creation, so check database and egress usage separately. To remove the cap, drop the daymark_auth_capacity trigger on uth.users and drop public.daymark_signup_open().
