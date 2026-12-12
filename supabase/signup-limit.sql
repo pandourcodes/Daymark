@@ -24,7 +24,7 @@ begin
   if tg_op = 'INSERT' then
     -- Updating a single row serializes concurrent signups. A failed signup rolls back its slot.
     update daymark_social.signup_capacity set account_count = account_count + 1
-    where singleton and account_count < 100;
+    where singleton and account_count < 500 and pg_database_size(current_database()) < 350000000;
     if not found then
       raise exception using message = 'Daymark online signup limit reached', errcode = 'P0001';
     end if;
@@ -42,7 +42,7 @@ for each row execute function daymark_social.track_auth_capacity();
 -- The UI can distinguish an exhausted signup limit without exposing user data.
 create or replace function public.daymark_signup_open()
 returns boolean language sql stable security definer set search_path = '' as $$
-  select account_count < 100 from daymark_social.signup_capacity where singleton;
+  select account_count < 500 and pg_database_size(current_database()) < 350000000 from daymark_social.signup_capacity where singleton;
 $$;
 revoke all on function public.daymark_signup_open() from public, anon, authenticated;
 grant execute on function public.daymark_signup_open() to anon, authenticated;

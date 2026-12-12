@@ -1,4 +1,4 @@
-import { daysOf, offset, tally, type Snapshot, type Status, type WorkspaceBackup } from './model';
+import { tally, type Snapshot, type Status, type WorkspaceBackup } from './model';
 
 const url=import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/,'');
 const key=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -11,9 +11,9 @@ const profileKey=sessionKey+':username';
 export type Session = { access_token:string; refresh_token:string; expires_at?:number; expires_in?:number; user:{id:string;is_anonymous?:boolean} };
 export type Privacy = {progress:boolean;tasks:boolean};
 export type SharedTask = {title:string;completed:boolean;status?:Status};
-export type Friend = {id:string;username:string;accepted:boolean;incoming:boolean;avatar:string|null;progress:number|null;tasks:SharedTask[]|null};
-export type Challenge = {id:string;title:string;start:string;duration:number;percentScoring:boolean;owner:boolean;accepted:boolean;scores:{username:string;score:number;average:number|null;today:number|null;avatar:string|null;tasks:SharedTask[]|null}[]};
-export type SocialState = {username:string|null; avatar:string|null; privacy:Privacy|null; friends:Friend[]; challenges:Challenge[]};
+export type FriendSharing = { [Scope in keyof Privacy]: boolean | null };
+export type Friend = {id:string;username:string;accepted:boolean;incoming:boolean;avatar:string|null;progress:number|null;tasks:SharedTask[]|null;sharing?:FriendSharing|null};
+export type SocialState = {username:string|null; avatar:string|null; privacy:Privacy|null; publish?:Privacy; friends:Friend[]};
 type Fields = Record<string,unknown>;
 
 const onboardingKey='daymark-account-onboarding-v1';
@@ -52,17 +52,17 @@ class ServiceError extends Error {
 }
 
 async function post<T>(path:string,body:object,token?:string):Promise<T> {
-  if(!configured) throw Error('Friends & Challenges is not connected yet.');
+  if(!configured) throw Error('Friends is not connected yet.');
   const headers:Record<string,string>={'Content-Type':'application/json',apikey:key!};
   if(token) headers.Authorization='Bearer '+token;
   let response:Response;
   try {
     response=await fetch(url+path,{method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
   } catch {
-    throw Error('Couldn’t reach Friends & Challenges. Check your connection and try again.');
+    throw Error('Couldn’t reach Friends. Check your connection and try again.');
   }
   const data=await response.json().catch(()=>null);
-  if(!response.ok) throw new ServiceError(data?.msg||data?.message||'Friends & Challenges is temporarily unavailable.',data?.error_code);
+  if(!response.ok) throw new ServiceError(data?.msg||data?.message||'Friends is temporarily unavailable.',data?.error_code);
   return data as T;
 }
 
@@ -155,40 +155,18 @@ export async function saveUsername(username:string) {
   if(state.username) localStorage.setItem(profileKey,state.username);
   return state;
 }
-export async function syncScores(snapshot:Snapshot, state:SocialState, owner=session()?.user.id,readback=true) {
-  if(!state.username||!owner||session()?.user.id!==owner) return state;
-  const byDay=daysOf(snapshot.records);
-  const todayRows=byDay.get(snapshot.today)||[];
-  const active=state.challenges.filter(challenge=>challenge.accepted&&challenge.start<=snapshot.today&&offset(challenge.start,challenge.duration+1)>=snapshot.today);
-  const days=new Map<string,number|null>();
-  for(const challenge of active) {
-    if(!challenge.percentScoring) {
-      const score=Array.from({length:challenge.duration},(_,index)=>offset(challenge.start,index))
-        .filter(day=>day<=snapshot.today && tally(byDay.get(day)||[]).pct===100).length;
-      if(challenge.scores.find(row=>row.username===state.username)?.score!==score) {
-        await scopedRpc(owner,'score',{id:challenge.id,score});
-      }
-    }
-    for(let i=0;i<(challenge.percentScoring?challenge.duration:0);i++) {
-      const day=offset(challenge.start,i);
-      if(day>snapshot.today||day<offset(snapshot.today,-91)) continue;
-      const rows=byDay.get(day)||[];
-      days.set(day,rows.length?tally(rows).pct:null);
-    }
-  }
-  const inChallenge=active.some(challenge=>snapshot.today<offset(challenge.start,challenge.duration));
-  if(inChallenge&&!days.has(snapshot.today)) days.set(snapshot.today,todayRows.length?tally(todayRows).pct:null);
-  const tasks=todayRows.slice(0,100).map(row=>({title:row.title,completed:row.status==='completed',status:row.status}));
-  if(days.size||state.privacy?.progress||state.privacy?.tasks) {
-    await scopedRpc(owner,'progress',{
-      day:snapshot.today,
-      days:[...days].map(([day,pct])=>({day,pct})),
-      pct:state.privacy?.progress&&todayRows.length?tally(todayRows).pct:null,
-      ...(state.privacy?.tasks?{tasks}:{}),
-      ...(inChallenge?{challengeTasks:tasks}:{})
-    });
-  }
-  return readback&&active.length&&session()?.user.id===owner?loadSocial(snapshot.today):state;
+export async function shareToday(snapshot:Snapshot,state:SocialState,owner=session()?.user.id) {
+  if(!state.username||!owner||snapshot.workspaceId!==owner||session()?.user.id!==owner) return;
+  const privacy=state.publish??state.privacy;
+  if(!privacy?.progress&&!privacy?.tasks) return;
+  const rows=snapshot.records.filter(row=>row.day===snapshot.today);
+  await scopedRpc(owner,'progress',{
+    day:snapshot.today,
+    pct:privacy.progress&&rows.length?tally(rows).pct:null,
+    ...(privacy.tasks?{tasks:rows.slice(0,100).map(row=>({
+      title:row.title,completed:row.status==='completed',status:row.status
+    }))}:{})
+  });
 }
 type RemoteBackup={revision:number;data:WorkspaceBackup['data']};
 type SyncMarker={revision:number;digest:string};
@@ -211,10 +189,11 @@ async function scopedRpc<T=unknown>(id:string,op:string,arg:Fields={}):Promise<T
   if(session()?.user.id!==id) throw Error('The active account changed.');
   return post<T>('/rest/v1/rpc/daymark_social',{op,arg},credential);
 }
+let resetting=false;
 let syncing:Promise<void>|undefined;
 let syncingOwner:string|undefined;
 async function syncWorkspace(id:string,choice?:'device'|'cloud') {
-  if(!window.daymark || session()?.user.is_anonymous) return;
+  if(resetting||!window.daymark||session()?.user.is_anonymous) return;
   if(syncing && syncingOwner===id) {
     await syncing;
     if(!choice) return;
@@ -274,9 +253,40 @@ export async function resolveBackup(choice:'device'|'cloud') {
 }
 let background:Promise<unknown>|undefined;
 let pendingSnapshot:{snapshot:Snapshot;owner:string}|undefined;
+export async function resetTaskData(snapshot:Snapshot) {
+  const bridge=window.daymark;
+  const active=session();
+  const id=active?.user.id??null;
+  if(!bridge||snapshot.workspaceId!==id) throw Error('The active account changed.');
+  if(resetting) return;
+  if(active&&!navigator.onLine) throw Error('Connect to the internet to clear this account’s shared data and backup.');
+  resetting=true;
+  pendingSnapshot=undefined;
+  try {
+    await background;
+    await syncing?.catch(()=>{});
+    const local=await bridge.workspaceBackup(id);
+    const empty={versions:[],records:[]};
+    let revision:number|undefined;
+    if(id) {
+      const social=await scopedRpc<SocialState>(id,'state',{day:snapshot.today,compact:true});
+      await shareToday({...snapshot,records:[]},social,id);
+      if(!active?.user.is_anonymous) {
+        const remote=await scopedRpc<number|null>(id,'backup_head');
+        revision=await scopedRpc<number>(id,'backup_write',{revision:remote??0,data:empty});
+      }
+    }
+    const restored=await bridge.workspaceRestore(id,local.digest,empty);
+    if(id&&revision!==undefined) {
+      localStorage.setItem(sessionKey+':backup:'+id,JSON.stringify({revision,digest:restored.digest}));
+      setBackupStatus('saved');
+    }
+  } finally {resetting=false;}
+}
+
 export function syncInBackground(snapshot:Snapshot) {
   const active=session();
-  if(!configured||!active||!navigator.onLine||snapshot.workspaceId!==active.user.id) return;
+  if(resetting||!configured||!active||!navigator.onLine||snapshot.workspaceId!==active.user.id) return;
   pendingSnapshot={snapshot,owner:active.user.id};
   if(background) return;
   background=(async()=>{
@@ -288,7 +298,7 @@ export function syncInBackground(snapshot:Snapshot) {
       if(session()?.user.id===owner) {
         const privacy=await scopedRpc<SocialState>(owner,'state',{day:latest.today,compact:true});
         const current=await window.daymark?.apply();
-        if(current?.workspaceId===owner) await syncScores(current,privacy,owner,false);
+        if(current?.workspaceId===owner) await shareToday(current,privacy,owner);
       }
     }
   })().catch(()=>{}).finally(()=>{background=undefined;});

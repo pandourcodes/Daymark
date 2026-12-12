@@ -28,3 +28,14 @@ test('empty or complete days advance the schedule silently and legacy settings s
   assert.deepEqual(checkReminder({today,settings:{reminder:true,time:'21:00'},records:[{day:today,status:'pending'}]},now),
     {next:now+intervalMs,count:0});
 });
+
+test('each supported reminder interval sets the next check after it fires',()=>{
+  for(const reminderMinutes of [30,60,120,300]){
+    const start=Date.UTC(2026,11,9,8);
+    const delay=reminderMinutes*60_000;
+    const snapshot={today:'2026-12-09',settings:{reminder:true,reminderMinutes,nextReminderAt:start+delay},
+      records:[{day:'2026-12-09',status:'pending'}]};
+    assert.equal(checkReminder(snapshot,start+delay-1),undefined);
+    assert.deepEqual(checkReminder(snapshot,start+delay),{next:start+delay*2,count:1});
+  }
+});

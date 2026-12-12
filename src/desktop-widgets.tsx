@@ -209,6 +209,10 @@ export function WidgetSettings({value,save}:{value:WidgetPreferences;save:(value
     try { await save({...value,...patch}); }
     finally { setBusy(false); }
   }
+  const platform=new URLSearchParams(location.search);
+  if(platform.get('widgetSupport')==='false') return <section className="card edge-settings-card">
+    <h2>My Day widget</h2><p>Desktop placement is available on Windows and Linux X11 sessions.</p>
+  </section>;
   return <section className="card edge-settings-card">
     <div className="card-heading"><h2>My Day widget</h2></div>
     <p>Hover over the Daymark logo to open My Day. Use the grip to move it to either edge, or drag a corner to resize.</p>
@@ -221,7 +225,7 @@ export function WidgetSettings({value,save}:{value:WidgetPreferences;save:(value
               onClick={()=>void change({mode,enabled:mode!=='off'})}>{label}</button>)}
         </div>
       </fieldset>
-      <label><input type="checkbox" checked={value.startAtLogin} disabled={busy||!value.enabled} onChange={event=>void change({startAtLogin:event.target.checked})}/> Start at Windows sign-in</label>
+      {platform.get('platform')==='win32'&&<label><input type="checkbox" checked={value.startAtLogin} disabled={busy||!value.enabled} onChange={event=>void change({startAtLogin:event.target.checked})}/> Start at Windows sign-in</label>}
       <fieldset className="edge-customize">
         <legend>Appearance</legend>
         <div className="edge-style-options">

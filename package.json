@@ -1,6 +1,6 @@
 {
   "name": "daymark",
-  "version": "0.4.11",
+  "version": "0.4.15",
   "private": true,
   "description": "Daymark daily tasks and consistency tracker",
   "author": "Daymark",
@@ -11,7 +11,8 @@
     "start": "electron .",
     "build": "node electron/build-desktop-foreground.cjs && tsc --noEmit && vite build",
     "test": "node --test test/*.test.cjs",
-    "dist": "npm run build && electron-builder --win msi --x64"
+    "dist": "npm run build && electron-builder --win msi --x64",
+    "dist:linux": "npm run build && electron-builder --linux deb --x64"
   },
   "dependencies": {
     "lucide-react": "^0.500.0",
@@ -41,7 +42,13 @@
     },
     "win": {
       "icon": "build/icon.ico",
-      "signExecutable": false
+      "signExecutable": false,
+      "extraResources": [
+        {
+          "from": "build/generated/DaymarkDesktopForeground.exe",
+          "to": "DaymarkDesktopForeground.exe"
+        }
+      ]
     },
     "files": [
       "dist/**",
@@ -54,14 +61,18 @@
     "directories": {
       "output": "release/installer"
     },
-    "extraResources": [
-      {
-        "from": "build/generated/DaymarkDesktopForeground.exe",
-        "to": "DaymarkDesktopForeground.exe"
-      }
-    ]
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "executableName": "daymark",
+      "category": "Utility",
+      "icon": "build/logo.png",
+      "maintainer": "Daymark <pandourcodes@gmail.com>"
+    }
   },
   "overrides": {
     "tar": "^8.1.7"
-  }
+  },
+  "desktopName": "daymark.desktop"
 }

@@ -4,7 +4,11 @@ const path=require('node:path');
 const {copyFileSync,mkdtempSync,rmdirSync,unlinkSync}=require('node:fs');
 const {app}=require('electron');
 
+const {watchX11}=require('./x11-foreground.cjs');
+const widgetSupported=process.platform==='win32'||(process.platform==='linux'&&Boolean(process.env.DISPLAY)&&!process.env.WAYLAND_DISPLAY&&process.env.XDG_SESSION_TYPE!=='wayland');
+
 function watchDesktop(onFocus) {
+  if(process.platform==='linux'&&widgetSupported) return watchX11(onFocus);
   if(process.platform!=='win32') return undefined;
   const name='DaymarkDesktopForeground.exe';
   let temporary;
@@ -49,4 +53,4 @@ function watchDesktop(onFocus) {
     }
   };
 }
-module.exports={watchDesktop};
+module.exports={watchDesktop,widgetSupported};

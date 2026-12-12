@@ -6,7 +6,7 @@ export type RecordRow = { id:string; day:string; title:string; category:string; 
 export const widgetStyles = {normal:'Normal',glass:'Soft glass',mist:'Mist',midnight:'Midnight',paper:'Paper'} as const;
 export type WidgetPreferences = { enabled:boolean; mode:'off'|'desktop'|'always'; startAtLogin:boolean; style:keyof typeof widgetStyles; width:number; height:number; side:'left'|'right'; position:number|null };
 export type Theme = 'forest' | 'lavender' | 'glacier' | 'amber' | 'indigo' | 'neon' | 'graphite' | 'slate' | 'violet-horizon' | 'arctic-aurora' | 'emerald-dusk' | 'ember-sky' | 'moonlit-blossom' | 'aurora-tide' | 'golden-eclipse';
-export type Settings = { name:string; reminder:boolean; nextReminderAt:number; widgets:WidgetPreferences; theme:Theme };
+export type Settings = { name:string; reminder:boolean; reminderMinutes:30|60|120|300; nextReminderAt:number; widgets:WidgetPreferences; theme:Theme };
 export type WorkspaceBackup = {data:{versions:unknown[];records:unknown[]};digest:string};
 export type Snapshot = { workspaceId?:string|null; today:string; tasks:Task[]; archivedTasks:Task[]; records:RecordRow[]; settings:Settings };
 export type Action =
@@ -22,8 +22,8 @@ declare global {
       googleSignIn(origin:string,key:string):Promise<import('./social-api').Session>;
       cancelGoogle():Promise<void>;
       openWorkspace(id:string|null,adopt?:boolean):Promise<Snapshot>;
-      workspaceBackup(id:string):Promise<WorkspaceBackup>;
-      workspaceRestore(id:string,digest:string,data:WorkspaceBackup['data']):Promise<WorkspaceBackup>;
+      workspaceBackup(id:string|null):Promise<WorkspaceBackup>;
+      workspaceRestore(id:string|null,digest:string,data:WorkspaceBackup['data']):Promise<WorkspaceBackup>;
       apply(action?:Action):Promise<Snapshot>;
       subscribe(callback:()=>void):()=>void;
       openMain(day?:string):Promise<void>;

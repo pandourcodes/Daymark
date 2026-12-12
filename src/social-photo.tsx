@@ -29,7 +29,7 @@ export function PhotoSettings({name,photo,busy,save}:{name:string;photo:string|n
   const [loading,setLoading]=useState(false);
   return <div className="social-profile-photo">
     <Avatar name={name} photo={photo}/>
-    <div><strong>Profile photo</strong><p className="social-note">Visible to accepted friends and challenge members.</p>
+    <div><strong>Profile photo</strong><p className="social-note">Visible to accepted friends.</p>
       <label>Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy||loading} onChange={event=>{
         const input=event.currentTarget;
         const file=input.files?.[0];

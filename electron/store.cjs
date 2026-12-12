@@ -1,6 +1,6 @@
 const { DatabaseSync } = require('node:sqlite');
 const { createHash, randomUUID } = require('node:crypto');
-const {intervalMs}=require('./reminders.cjs');
+const {defaultMinutes,validMinutes}=require('./reminders.cjs');
 const {defaults:widgetDefaults,withWidgetDefaults}=require('./widgets.cjs');
 const {themes}=require('./themes.cjs');
 
@@ -18,7 +18,7 @@ function matches(task, day) {
     case 'once': return task.date === day;
   }
 }
-const defaults = { name: '', reminder: false, nextReminderAt:0, widgets:widgetDefaults, theme:'forest' };
+const defaults = { name: '', reminder: false, reminderMinutes:defaultMinutes, nextReminderAt:0, widgets:widgetDefaults, theme:'forest' };
 function openStore(path) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -154,8 +154,11 @@ function openStore(path) {
           const {name,reminder} = action.settings;
           if (typeof name!=='string'||typeof reminder!=='boolean') throw Error('Invalid settings.');
           const previous=settings();
-          const nextReminderAt=reminder?(previous.reminder?previous.nextReminderAt:Date.now()+intervalMs):0;
-          saveSettings({...previous,name:name.trim().slice(0,60),reminder,nextReminderAt});
+          const reminderMinutes=action.settings.reminderMinutes??previous.reminderMinutes;
+          if(!validMinutes(reminderMinutes)) throw Error('Choose a valid reminder interval.');
+          const restart=!previous.reminder||previous.reminderMinutes!==reminderMinutes;
+          const nextReminderAt=reminder?(restart?Date.now()+reminderMinutes*60_000:previous.nextReminderAt):0;
+          saveSettings({...previous,name:name.trim().slice(0,60),reminder,reminderMinutes,nextReminderAt});
           break;
         }
         default: throw Error('Unknown action.');

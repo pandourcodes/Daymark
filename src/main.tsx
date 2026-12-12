@@ -4,9 +4,9 @@ import { Archive, BarChart3, Bell, BookOpen, CalendarDays, Check, ChevronDown, C
 import { Calendar, Yearly } from './calendar';
 import { DesktopWidgets, WidgetSettings } from './desktop-widgets';
 import { ThemeSettings } from './themes';
-import {cachedProfilePhoto,profilePhotoChanged,loadSocial,finishOnboarding,initializeWorkspace,isGuest,needsOnboarding,signedIn,signOut,syncInBackground} from './social-api';
+import {cachedProfilePhoto,profilePhotoChanged,loadSocial,finishOnboarding,initializeWorkspace,isGuest,needsOnboarding,resetTaskData,signedIn,signOut,syncInBackground} from './social-api';
 const AccountSetup = lazy(()=>import('./social').then(module=>({default:module.AccountSetup})));
-const Social = lazy(()=>import('./social').then(module=>({default:module.FriendsChallenges})));
+const Social = lazy(()=>import('./social').then(module=>({default:module.FriendsPage})));
 const UsernameSettings = lazy(()=>import('./social').then(module=>({default:module.SocialUsernameSettings})));
 const Analytics = lazy(()=>import('./analytics').then(module=>({default:module.Analytics})));
 import { categories, daysOf, longDate, monthStart, offset, schedules, streaks, tally, weekdays, type Action, type RecordRow, type Settings, type Snapshot, type Status, type Task, type TaskInput } from './model';
@@ -16,9 +16,10 @@ import './themes.css';
 
 const nav = [
   ['Today',Home],['Tasks & Schedules',List],['Calendar',CalendarDays],['History',History],
-  ['Analytics & Reports',BarChart3],['Yearly Overview',Layers],['Friends & Challenges',Users],['Settings',Gear]
+  ['Analytics & Reports',BarChart3],['Yearly Overview',Layers],['Friends',Users],['Settings',Gear]
 ] as const;
 type Page = typeof nav[number][0];
+const reminderIntervals={30:'30 minutes',60:'1 hour',120:'2 hours',300:'5 hours'} as const;
 const categoryIcons = [Code2,BookOpen,BookOpen,Dumbbell,Laptop,Sparkles];
 
 function App() {
@@ -30,6 +31,8 @@ function App() {
   const [error,setError]=useState('');
   const [edit,setEdit]=useState<Task|null|undefined>();
   const [taskToDelete,setTaskToDelete]=useState<Task>();
+  const [resetText,setResetText]=useState<string>();
+  const [resetBusy,setResetBusy]=useState(false);
   const [selected,setSelected]=useState('');
   const [historyPicker,setHistoryPicker]=useState(false);
   const [themeSaving,setThemeSaving]=useState(false);
@@ -116,7 +119,7 @@ function App() {
         <div className="metrics">{progress}<Streak icon={<Flame/>} label="Current Streak" value={streak.current}/><Streak icon={<Crown/>} label="Longest Streak" value={streak.longest}/></div>
         {taskList(rows)}
       </div><div className="stack">{calendar}
-        <section className="card reminder"><div className="reminder-icon"><Bell/></div><div><h2>Reminder</h2><p>Every two hours when tasks are unfinished</p></div>
+        <section className="card reminder"><div className="reminder-icon"><Bell/></div><div><h2>Reminder</h2><p>Every {reminderIntervals[settings.reminderMinutes]} when tasks are unfinished</p></div>
           <div className="reminder-controls"><Toggle enabled={settings.reminder} toggle={()=>run(()=>mutate({kind:'settings',settings:{...settings,reminder:!settings.reminder}}))}/></div>
         </section>
       </div></div>}
@@ -134,8 +137,8 @@ function App() {
       {page==='History'&&<div className="stack"><section className="card card-heading"><h2>{longDate(day)}</h2><div className="history-actions"><button className="secondary" onClick={()=>inspect(today)}>Today</button><button className="secondary" aria-haspopup="dialog" onClick={()=>setHistoryPicker(true)}><CalendarDays/> Choose date</button></div></section>{taskList(days.get(day)||[],true)}</div>}
       {page==='Yearly Overview'&&<Yearly today={today} days={days} inspect={inspect}/>}
       {page==='Analytics & Reports'&&<Suspense fallback={<p role="status">Loading analytics…</p>}><Analytics data={data} run={run}/></Suspense>}
-      {page==='Friends & Challenges'&&<Suspense fallback={<p role="status">Opening Friends & Challenges…</p>}><Social key={accountRevision} snapshot={data} openSettings={()=>navigate('Settings')} onSignIn={()=>setAccountRevision(value=>value+1)}/></Suspense>}
-      {page==='Settings'&&<div className="stack"><SettingsForm key={JSON.stringify([settings.name,settings.reminder])} settings={settings} save={value=>run(()=>mutate({kind:'settings',settings:value}))}/>
+      {page==='Friends'&&<Suspense fallback={<p role="status">Opening Friends…</p>}><Social key={accountRevision} snapshot={data} openSettings={()=>navigate('Settings')} onSignIn={()=>setAccountRevision(value=>value+1)}/></Suspense>}
+      {page==='Settings'&&<div className="stack"><SettingsForm key={JSON.stringify([settings.name,settings.reminder,settings.reminderMinutes])} settings={settings} save={value=>run(()=>mutate({kind:'settings',settings:value}))}/>
         <Suspense fallback={null}><UsernameSettings key={accountRevision} open={()=>setAccountOpen(true)} snapshot={data} accountChanged={()=>setAccountRevision(value=>value+1)}/></Suspense>
         <ThemeSettings theme={settings.theme} busy={themeSaving} choose={next=>{
           setThemeSaving(true);
@@ -146,6 +149,11 @@ function App() {
           try {await mutate({kind:'widgetPreferences',preferences});}
           catch(err){setError(err instanceof Error?err.message:String(err));}
         }}/>
+        <section className="card">
+          <h2>Task data</h2>
+          <p>Start fresh by clearing all tasks, schedules, and completion history.</p>
+          <button className="secondary" onClick={()=>{setError('');setResetText('');}}>Delete all task data</button>
+        </section>
       </div>}
     </main>
     {accountOpen&&<Suspense fallback={null}><Modal title="Welcome to Daymark" close={()=>{finishOnboarding();setAccountOpen(false);}}>
@@ -157,6 +165,26 @@ function App() {
       <div className="picker-footer"><button className="primary" onClick={()=>inspect(today)}>Go to Today</button></div>
     </Modal>}
     {edit!==undefined&&<Modal title={edit?'Edit task':'New task'} close={()=>setEdit(undefined)}><TaskForm task={edit} today={today} save={(task,includeEarlierThisMonth)=>run(async()=>{await mutate({kind:'saveTask',id:edit?.id,task,includeEarlierThisMonth});setEdit(undefined);})}/>{error&&<p className="form-error" role="alert">{error}</p>}</Modal>}
+    {resetText!==undefined&&<Modal title="Delete all task data" close={()=>{if(!resetBusy)setResetText(undefined);}}>
+      <p>This permanently clears scheduled and archived tasks, completion history, and any cloud task backup for this workspace. Your account, friends, and settings stay in place.</p>
+      <form className="form" onSubmit={event=>{
+        event.preventDefault();
+        if(resetBusy||resetText!=='DELETE') return;
+        setResetBusy(true);
+        run(async()=>{
+          try {
+            await resetTaskData(data);
+            setData(await api.apply());
+            setResetText(undefined);
+            navigate('Today');
+          } finally {setResetBusy(false);}
+        });
+      }}>
+        <label>Type DELETE to confirm<input value={resetText} disabled={resetBusy} onChange={event=>setResetText(event.target.value)} autoComplete="off"/></label>
+        <button className="primary delete-button" disabled={resetBusy||resetText!=='DELETE'}>{resetBusy?'Deleting…':'Permanently delete task data'}</button>
+      </form>
+      {error&&<p className="form-error" role="alert">{error}</p>}
+    </Modal>}
     {taskToDelete&&<Modal title="Delete task" close={()=>setTaskToDelete(undefined)}>
       <p>Delete “{taskToDelete.title}” from every date? This also removes its completion history.</p>
       <button className="primary delete-button" onClick={()=>run(async()=>{await mutate({kind:'deleteTask',id:taskToDelete.id});setTaskToDelete(undefined);})}><Trash2/> Delete task</button>
@@ -195,7 +223,10 @@ function SettingsForm({settings,save}:{settings:Settings;save:(value:Settings)=>
   const submit=(event:FormEvent)=>{event.preventDefault();save(value);};
   return <form className="card form" onSubmit={submit}>
     <h2>Profile & reminders</h2><label>Display name<input value={value.name} maxLength={60} placeholder="Your name" onChange={event=>setValue({...value,name:event.target.value})}/></label>
-    <div className="card-heading"><span>Remind me every two hours</span><Toggle enabled={value.reminder} toggle={()=>setValue({...value,reminder:!value.reminder})}/></div>
+    <div className="card-heading"><span>Remind me about unfinished tasks</span><Toggle enabled={value.reminder} toggle={()=>setValue({...value,reminder:!value.reminder})}/></div>
+    <label>Reminder interval<select value={value.reminderMinutes} onChange={event=>setValue({...value,reminderMinutes:Number(event.target.value) as Settings['reminderMinutes']})}>
+      {Object.entries(reminderIntervals).map(([minutes,label])=><option key={minutes} value={minutes}>{label}</option>)}
+    </select></label>
     <div className="reminder-form-actions"><button className="primary" type="submit">Save settings</button></div>
   </form>;
 }

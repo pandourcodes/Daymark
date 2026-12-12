@@ -13,6 +13,10 @@ create table if not exists daymark_social.friends (
   primary key (sender, recipient),
   check (sender <> recipient)
 );
+alter table daymark_social.friends add column if not exists sender_share_tasks boolean;
+alter table daymark_social.friends add column if not exists sender_share_progress boolean;
+alter table daymark_social.friends add column if not exists recipient_share_tasks boolean;
+alter table daymark_social.friends add column if not exists recipient_share_progress boolean;
 create unique index if not exists daymark_friend_pair on daymark_social.friends
   (least(sender, recipient), greatest(sender, recipient));
 create table if not exists daymark_social.challenges (
@@ -66,15 +70,12 @@ declare
   me uuid := auth.uid();
   handle text := lower(trim(coalesce(arg->>'username','')));
   target uuid;
-  contest uuid;
-  title_value text;
   local_day date := coalesce((arg->>'day')::date,current_date);
-  duration_value integer;
   task_rows jsonb;
-  progress_rows jsonb;
   backup_revision integer;
   avatar_value text;
-  next_owner uuid;
+  publish_tasks boolean;
+  publish_progress boolean;
   compact boolean := coalesce((arg->>'compact')::boolean,false);
 begin
   if me is null then raise exception 'Sign in to continue.'; end if;
@@ -124,51 +125,30 @@ begin
     on conflict (id) do nothing;
   end if;
 
+  if op in ('profile','state','progress') then
+    select p.share_tasks or coalesce(bool_or(case when f.sender=me then f.sender_share_tasks else f.recipient_share_tasks end),false),
+           p.share_progress or coalesce(bool_or(case when f.sender=me then f.sender_share_progress else f.recipient_share_progress end),false)
+    into publish_tasks,publish_progress
+    from daymark_social.profiles p left join daymark_social.friends f on f.accepted and me in (f.sender,f.recipient)
+    where p.id=me group by p.id;
+  end if;
+
   if op in ('profile','state') then
     select username into handle from daymark_social.profiles where id=me;
     return jsonb_build_object(
       'username',handle,
       'avatar',case when not compact then (select avatar from daymark_social.profiles where id=me) end,
       'privacy',(select jsonb_build_object('progress',p.share_progress,'tasks',p.share_tasks) from daymark_social.profiles p where id=me),
+      'publish',jsonb_build_object('tasks',publish_tasks,'progress',publish_progress),
       'friends',coalesce((
         select jsonb_agg(jsonb_build_object('username',p.username,'id',p.id,'avatar',case when f.accepted then p.avatar end,'accepted',f.accepted,'incoming',f.recipient=me,
-          'progress',coalesce(shared.pct,case when f.accepted and p.share_progress and p.shared_date=local_day then p.shared_pct end),
-          'tasks',coalesce(shared.tasks,case when f.accepted and p.share_tasks and p.shared_date=local_day then p.shared_tasks end)) order by p.username)
+          'sharing',case when f.accepted then jsonb_build_object('tasks',(case when f.sender=me then f.sender_share_tasks else f.recipient_share_tasks end),'progress',(case when f.sender=me then f.sender_share_progress else f.recipient_share_progress end)) end,
+          'progress',case when f.accepted and coalesce((case when f.sender=me then f.recipient_share_progress else f.sender_share_progress end),p.share_progress) and p.shared_date=local_day then p.shared_pct end,
+          'tasks',case when f.accepted and coalesce((case when f.sender=me then f.recipient_share_tasks else f.sender_share_tasks end),p.share_tasks) and p.shared_date=local_day then p.shared_tasks end) order by p.username)
         from daymark_social.friends f join daymark_social.profiles p on p.id=case when f.sender=me then f.recipient else f.sender end
-        left join lateral (
-          select d.pct,d.tasks
-          from daymark_social.challenge_progress d
-          join daymark_social.challenges c on c.id=d.challenge
-          join daymark_social.members mine on mine.challenge=c.id and mine.player=me and mine.accepted
-          join daymark_social.members peer on peer.challenge=c.id and peer.player=p.id and peer.accepted
-          where not compact and f.accepted and d.player=p.id and d.day=local_day
-            and local_day between c.starts_on and c.starts_on+c.duration-1
-          order by (d.tasks is not null) desc,c.starts_on desc,c.id limit 1
-        ) shared on true
         where not compact and me in (f.sender,f.recipient)
       ),'[]'::jsonb),
-      'challenges',coalesce((
-        select jsonb_agg(jsonb_build_object(
-          'id',c.id,'title',c.title,'start',c.starts_on,'duration',c.duration,'percentScoring',c.percent_scoring,'owner',c.owner=me,'accepted',m.accepted,'sharesTasks',m.share_task_details,
-          'scores',coalesce((
-            select jsonb_agg(jsonb_build_object('username',p.username,'score',r.score,'average',stats.average,'today',stats.today,
-              'tasks',case when not compact then stats.tasks end,'avatar',case when not compact then p.avatar end)
-              order by case when c.percent_scoring then stats.average else r.score end desc nulls last,p.username)
-            from daymark_social.members r join daymark_social.profiles p on p.id=r.player
-            left join lateral (
-              select round(avg(d.pct))::integer as average, max(d.pct) filter(where d.day=local_day) as today,
-                (select detail.tasks from daymark_social.challenge_progress detail
-                 where detail.challenge=c.id and detail.player=r.player and detail.day=local_day
-                   and local_day between c.starts_on and c.starts_on+c.duration-1) as tasks
-              from daymark_social.challenge_progress d where d.challenge=c.id and d.player=r.player
-            ) stats on true
-            where m.accepted and r.accepted and r.challenge=c.id and (not compact or r.player=me)
-          ),'[]'::jsonb)
-        ) order by c.starts_on desc,c.id)
-        from daymark_social.members m join daymark_social.challenges c on c.id=m.challenge
-        where m.player=me and (m.accepted or exists (select 1 from daymark_social.members owner_member
-          where owner_member.challenge=c.id and owner_member.player=c.owner and owner_member.accepted))
-      ),'[]'::jsonb)
+      'challenges','[]'::jsonb
     );
   end if;
 
@@ -182,38 +162,39 @@ begin
     update daymark_social.profiles set avatar=avatar_value where id=me;
   elsif op='privacy' then
     update daymark_social.profiles set share_progress=coalesce((arg->>'progress')::boolean,false),
-      share_tasks=coalesce((arg->>'tasks')::boolean,false),
-      shared_pct=case when (arg->>'progress')::boolean then shared_pct end,
-      shared_tasks=case when (arg->>'tasks')::boolean then shared_tasks end
+      share_tasks=coalesce((arg->>'tasks')::boolean,false)
     where id=me;
+  elsif op='friend_privacy' then
+    target:=(arg->>'id')::uuid;
+    if (arg ? 'tasks' and jsonb_typeof(arg->'tasks') not in ('boolean','null'))
+      or (arg ? 'progress' and jsonb_typeof(arg->'progress') not in ('boolean','null')) then
+      raise exception 'Invalid sharing preference.';
+    end if;
+    update daymark_social.friends set
+      sender_share_tasks=case when sender=me and arg ? 'tasks' then (arg->>'tasks')::boolean else sender_share_tasks end,
+      sender_share_progress=case when sender=me and arg ? 'progress' then (arg->>'progress')::boolean else sender_share_progress end,
+      recipient_share_tasks=case when recipient=me and arg ? 'tasks' then (arg->>'tasks')::boolean else recipient_share_tasks end,
+      recipient_share_progress=case when recipient=me and arg ? 'progress' then (arg->>'progress')::boolean else recipient_share_progress end
+    where accepted and ((sender=me and recipient=target) or (recipient=me and sender=target));
+    if not found then raise exception 'This person is no longer an accepted friend.'; end if;
   elsif op='progress' then
     task_rows:=arg->'tasks';
-    progress_rows:=coalesce(arg->'days','[]');
-    if jsonb_typeof(progress_rows)<>'array' or jsonb_array_length(progress_rows)>92 then raise exception 'Invalid progress history.'; end if;
     if task_rows is not null and (jsonb_typeof(task_rows)<>'array' or jsonb_array_length(task_rows)>100 or octet_length(task_rows::text)>50000)
       then raise exception 'Invalid task list.'; end if;
-    if arg->'challengeTasks' is not null and (jsonb_typeof(arg->'challengeTasks')<>'array'
-      or jsonb_array_length(arg->'challengeTasks')>100 or octet_length((arg->'challengeTasks')::text)>50000)
-      then raise exception 'Invalid challenge task details.'; end if;
     if exists (
-      select 1 from jsonb_array_elements(coalesce(task_rows,'[]')||coalesce(arg->'challengeTasks','[]')) task
+      select 1 from jsonb_array_elements(coalesce(task_rows,'[]')) task
       where jsonb_typeof(task) is distinct from 'object'
          or jsonb_typeof(task->'title') is distinct from 'string' or char_length(task->>'title')>140
          or jsonb_typeof(task->'completed') is distinct from 'boolean'
          or (task ? 'status' and coalesce(task->>'status','') not in ('completed','pending','incomplete'))
     ) then raise exception 'Invalid shared task details.'; end if;
     update daymark_social.profiles set shared_date=local_day,
-      shared_pct=case when share_progress then (arg->>'pct')::integer end,
-      shared_tasks=case when share_tasks then task_rows end
-    where id=me and (share_progress or share_tasks);
-    insert into daymark_social.challenge_progress(challenge,player,day,pct,tasks)
-      select c.id,me,d.day,d.pct,case when d.day=local_day then arg->'challengeTasks' end from daymark_social.members m
-      join daymark_social.challenges c on c.id=m.challenge
-      cross join jsonb_to_recordset(progress_rows) as d(day date,pct integer)
-      where m.player=me and m.accepted and (c.percent_scoring or d.day=local_day)
-        and d.day between c.starts_on and c.starts_on+c.duration-1 and d.day<=local_day
-        and current_date<=c.starts_on+c.duration+1
-    on conflict (challenge,player,day) do update set pct=excluded.pct,tasks=excluded.tasks;
+      shared_pct=case when publish_progress then (arg->>'pct')::integer end,
+      shared_tasks=case when publish_tasks then task_rows end
+    where id=me and (publish_progress or publish_tasks)
+      and (shared_date,shared_pct,shared_tasks) is distinct from
+          (local_day,case when publish_progress then (arg->>'pct')::integer end,
+                     case when publish_tasks then task_rows end);
   elsif op in ('search','request') then
     select id into target from daymark_social.profiles where username=handle and id<>me;
     if op='search' then return case when target is null then 'null'::jsonb else to_jsonb(handle) end; end if;
@@ -228,50 +209,8 @@ begin
     else
       delete from daymark_social.friends where (sender=me and recipient=target) or (sender=target and recipient=me and accepted);
     end if;
-  elsif op='create' then
-    title_value := trim(coalesce(arg->>'title',''));
-    if char_length(title_value) not between 1 and 60 then raise exception 'Enter a challenge name.'; end if;
-    duration_value:=coalesce((arg->>'duration')::integer,7);
-    if duration_value not between 1 and 90 then raise exception 'Choose between 1 and 90 days.'; end if;
-    insert into daymark_social.challenges(owner,title,starts_on,duration,percent_scoring)
-      values(me,title_value,local_day,duration_value,arg ? 'duration') returning id into contest;
-    insert into daymark_social.members(challenge,player,accepted,share_task_details)
-      values(contest,me,true,coalesce((arg->>'shareChallengeTasks')::boolean,false));
-  elsif op in ('invite','join','leave','score','share_challenge_tasks') then
-    contest := (arg->>'id')::uuid;
-    if op in ('invite','join','leave') then
-      perform 1 from daymark_social.challenges where id=contest for update;
-    end if;
-    if op='invite' then
-      target := (arg->>'player')::uuid;
-      if not exists(select 1 from daymark_social.challenges where id=contest and owner=me and local_day<starts_on+duration
-        and exists (select 1 from daymark_social.members where challenge=contest and player=me and accepted))
-        or not exists(select 1 from daymark_social.friends where accepted and least(sender,recipient)=least(me,target) and greatest(sender,recipient)=greatest(me,target))
-      then raise exception 'Invite an accepted friend to an active challenge you own.'; end if;
-      insert into daymark_social.members(challenge,player) values(contest,target) on conflict do nothing;
-    elsif op='share_challenge_tasks' then
-      update daymark_social.members m set share_task_details=true from daymark_social.challenges c
-        where m.challenge=contest and m.player=me and m.accepted and c.id=m.challenge
-          and local_day between c.starts_on and c.starts_on+c.duration-1;
-    elsif op='join' then
-      update daymark_social.members m set accepted=true,share_task_details=m.share_task_details or coalesce((arg->>'shareChallengeTasks')::boolean,false) from daymark_social.challenges c
-      where m.challenge=contest and m.player=me and c.id=m.challenge and local_day<c.starts_on+c.duration
-        and exists (select 1 from daymark_social.members owner_member where owner_member.challenge=c.id and owner_member.player=c.owner and owner_member.accepted);
-      if not found then raise exception 'This invite has expired.'; end if;
-    elsif op='leave' then
-      if exists(select 1 from daymark_social.challenges where id=contest and owner=me) then
-        select player into next_owner from daymark_social.members
-          where challenge=contest and player<>me and accepted order by player limit 1;
-        if next_owner is not null then
-          update daymark_social.challenges set owner=next_owner where id=contest and owner=me;
-        end if;
-      end if;
-      delete from daymark_social.members where challenge=contest and player=me;
-    else
-      update daymark_social.members m set score=least((arg->>'score')::integer, current_date-c.starts_on+1, 7)
-      from daymark_social.challenges c where m.challenge=contest and m.player=me and m.accepted
-        and c.id=m.challenge and not c.percent_scoring and current_date between c.starts_on and c.starts_on+7;
-    end if;
+  elsif op in ('create','invite','join','leave','score','share_challenge_tasks') then
+    raise exception 'Daymark challenges have been retired.';
   else
     raise exception 'Unknown Daymark operation.';
   end if;

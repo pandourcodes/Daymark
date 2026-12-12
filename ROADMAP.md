@@ -24,3 +24,9 @@
 - My Day now appears on the Windows desktop, opens from a logo tab, and remembers the edge and vertical position selected with its drag grip. Settings controls whether the widget appears. Verified foreground-helper output and the Electron widget flow.
 
 - My Day supports Desktop only, Always show, and Off. The Supabase beta caps online accounts at 100 and preserves existing sign-in and offline access.
+
+- Ubuntu amd64 packaging, Linux desktop reminder notifications, and X11 My Day integration are implemented. Verified the package layout and Windows regression tests. A live Ubuntu desktop test is pending.
+
+- Daymark 0.4.14 adds reminder intervals of 30 minutes, 1 hour, 2 hours, and 5 hours. Friend sharing is now under Friends → Sharing.
+
+- Friends sharing defaults and per-friend task and progress permissions are supported by the social SQL migration.

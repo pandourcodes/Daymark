@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, dialog, powerMonitor, screen, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, Tray, nativeImage, dialog, powerMonitor, screen, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const {existsSync,readFileSync,writeFileSync,renameSync}=require('node:fs');
@@ -8,7 +8,8 @@ let googleAttempt;
 const { openStore } = require('./store.cjs');
 const { checkReminder } = require('./reminders.cjs');
 const { createWidgets } = require('./widgets.cjs');
-const {watchDesktop}=require('./desktop-foreground.cjs');
+const {watchDesktop,widgetSupported}=require('./desktop-foreground.cjs');
+let reminderNotification;
 let desktopWatch;
 let store, workspaceId=null, main, tray, timer, reminderWindow, widgets, quitting = false, currentDay;
 const renderer = path.join(__dirname,'../dist/index.html');
@@ -50,7 +51,7 @@ function setWidgetLogin(openAtLogin) {
   app.setLoginItemSettings({name:'Daymark',path:process.execPath,args:['--daymark-background'],openAtLogin});
 }
 function syncWidgets(preferences) {
-  if(quitting) return;
+  if(quitting||(!widgetSupported&&!smoke)) return;
   const desktopOnly=preferences.mode==='desktop'||(preferences.mode===undefined&&preferences.enabled);
   if(!smoke && desktopOnly && !desktopWatch) {
     desktopWatch=watchDesktop(widgets.desktopFocus);
@@ -72,7 +73,20 @@ function refresh() {
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('daymark:refresh');
 }
 function showReminder(count, scheduledDay) {
-  if (reminderWindow || quitting) return;
+  if(reminderWindow||quitting) return;
+  if(process.platform==='linux'&&!smoke&&Notification.isSupported()){
+    reminderNotification?.close();
+    const body=count===1?'You have 1 unfinished task today.':'You have '+count+' unfinished tasks today.';
+    const alert=new Notification({title:'Daymark reminder',body,icon:logo});
+    reminderNotification=alert;
+    alert.on('click',()=>{showMain();main.webContents.send('daymark:show-today');});
+    alert.once('close',()=>{if(reminderNotification===alert) reminderNotification=undefined;});
+    alert.show();
+    const snapshot=store.apply();
+    const plan=checkReminder(snapshot,Date.now());
+    if(plan) store.saveSettings({...snapshot.settings,nextReminderAt:plan.next});
+    return;
+  }
   const {x,y,width,height}=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const popupWidth=380, popupHeight=172;
   let chime, stopChime;
@@ -102,7 +116,7 @@ function runCheck() {
   try {
     const snapshot=store.apply();
     if (currentDay!==snapshot.today) { currentDay=snapshot.today; refresh(); }
-    if(!snapshot.settings.reminder) reminderWindow?.close();
+    if(!snapshot.settings.reminder) {reminderWindow?.close();reminderNotification?.close();}
     if(reminderWindow) return;
     const plan=checkReminder(snapshot,Date.now());
     if(!plan) return;
@@ -120,7 +134,7 @@ else app.whenReady().then(async()=>{
   }
   const workspacePath=id=>path.join(root,id?'account-'+id+'.sqlite':'daymark.sqlite');
   store=openStore(workspacePath(workspaceId));
-  app.setAppUserModelId(appId);
+  if(process.platform==='win32') app.setAppUserModelId(appId);
   Menu.setApplicationMenu(null);
   widgets=createWidgets({screen,createWindow,initialDesktop:smoke,onHandle:handle=>desktopWatch?.exclude(handle)});
   function mainOnly(event) {
@@ -152,6 +166,7 @@ else app.whenReady().then(async()=>{
     store=next;
     workspaceId=id;
     reminderWindow?.close();
+    reminderNotification?.close();
     if(!smoke) {
       refreshWidgets();
       runCheck();
@@ -161,14 +176,15 @@ else app.whenReady().then(async()=>{
   });
   ipcMain.handle('daymark:workspace-backup',(event,id)=>{
     mainOnly(event);
-    if(!id||id!==workspaceId) throw Error('The active account changed.');
+    if(id!==workspaceId) throw Error('The active account changed.');
     return store.backup();
   });
   ipcMain.handle('daymark:workspace-restore',(event,id,digest,data)=>{
     mainOnly(event);
-    if(!id||id!==workspaceId) throw Error('The active account changed.');
+    if(id!==workspaceId) throw Error('The active account changed.');
     if(typeof digest!=='string'||!data||JSON.stringify(data).length>7_000_000) throw Error('Invalid backup.');
     const result=store.restore(digest,data);
+    if(!result.data.records.length){reminderWindow?.close();reminderNotification?.close();}
     refresh();
     return result;
   });
@@ -189,7 +205,7 @@ else app.whenReady().then(async()=>{
   });
   ipcMain.handle('daymark:google-sign-in',async(event,origin,key)=>{
     authorized(event);
-    if(event.sender!==main.webContents || typeof origin!=='string' || typeof key!=='string') throw Error('Open Friends & Challenges in Daymark.');
+    if(event.sender!==main.webContents || typeof origin!=='string' || typeof key!=='string') throw Error('Open Friends in Daymark.');
     if(googleAttempt) throw Error('Google sign-in is already open.');
     const controller=new AbortController();
     googleAttempt=controller;
@@ -203,7 +219,7 @@ else app.whenReady().then(async()=>{
   });
   ipcMain.handle('daymark:cancel-google',event=>{
     authorized(event);
-    if(event.sender!==main.webContents) throw Error('Open Friends & Challenges in Daymark.');
+    if(event.sender!==main.webContents) throw Error('Open Friends in Daymark.');
     googleAttempt?.abort();
   });
   ipcMain.handle('daymark:open-today',event=>{
@@ -244,7 +260,7 @@ else app.whenReady().then(async()=>{
     if (!result.canceled && result.filePath) await fs.writeFile(result.filePath,Buffer.from(png.split(',')[1],'base64'));
     return !result.canceled && Boolean(result.filePath);
   });
-  main=windowFor({title:'Daymark',width:1480,height:880,minWidth:880,minHeight:590},{},win=>{if(!backgroundLaunch)win.show();});
+  main=windowFor({title:'Daymark',width:1480,height:880,minWidth:880,minHeight:590},{widgetSupport:String(widgetSupported||smoke),platform:process.platform},win=>{if(!backgroundLaunch)win.show();});
   if(process.platform==='win32') {
     const appPath=app.getAppPath();
     main.setAppDetails({
@@ -331,7 +347,7 @@ else app.whenReady().then(async()=>{
             (await waitFor(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Sign in or create a guest profile'))).click();
             (await waitFor(()=>[...document.querySelectorAll('dialog button')].find(button=>button.textContent==='Continue as guest'))).click();
             await waitFor(()=>!document.querySelector('dialog'));
-            nav('Friends & Challenges');
+            nav('Friends');
             const username=await waitFor(()=>document.querySelector('.social-page h2')?.textContent.match(/^@guest[0-9a-f]{16}$/)?.[0]);
             const workspace=await window.daymark.apply();
             if(!workspace.workspaceId||workspace.tasks.length) throw Error('The guest workspace inherited offline tasks.');
@@ -380,10 +396,11 @@ else app.whenReady().then(async()=>{
 
             tab('Friend activity').click();
             await waitFor(()=>document.querySelector('.social-panel h2')?.textContent==='Friend activity');
-            nav('Settings');
-            await waitFor(()=>[...document.querySelectorAll('input')].find(input=>'@'+input.value===username));
+            (await waitFor(()=>tab('Sharing'))).click();
             await waitFor(()=>document.querySelector('.social-privacy input'));
             if([...document.querySelectorAll('.social-privacy input')].some(input=>input.checked)) throw Error('Privacy should be off by default.');
+            nav('Settings');
+            await waitFor(()=>[...document.querySelectorAll('input')].find(input=>'@'+input.value===username));
             const photo=await waitFor(()=>document.querySelector('.social-profile-photo input'));
             const canvas=document.createElement('canvas');
             const image=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
@@ -397,7 +414,7 @@ else app.whenReady().then(async()=>{
             const logout=await waitFor(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Sign out'));
             logout.click();
             await waitFor(()=>[...document.querySelectorAll('button')].some(button=>button.textContent==='Sign in or create a guest profile'));
-            nav('Friends & Challenges');
+            nav('Friends');
             await waitFor(()=>[...document.querySelectorAll('.social-sign-in button')].some(button=>button.textContent==='Continue with Google'));
             await waitFor(()=>[...document.querySelectorAll('.social-sign-in button')].some(button=>button.textContent==='Continue as guest'));
             document.querySelector('.profile').click();
@@ -410,7 +427,7 @@ else app.whenReady().then(async()=>{
             const signedOut=await window.daymark.apply();
             if(signedOut.workspaceId||signedOut.tasks.some(task=>task.title===accountTask.title)) throw Error('Signed-out workspace exposed account tasks.');
           })()`);
-          console.log('Offline onboarding, account isolation and restore, leaderboard, privacy defaults, and sign-out passed in Electron.');
+          console.log('Offline onboarding, account isolation and restore, friends, privacy defaults, and sign-out passed in Electron.');
           app.exit(0);
           return;
         }
@@ -541,6 +558,27 @@ else app.whenReady().then(async()=>{
         runCheck();
         if(reminderWindow) throw Error('The reminder repeated before its next interval.');
         console.log('Two-hour reminder popup and repeat scheduling passed.');
+        await main.webContents.executeJavaScript(`(async()=>{
+          const waitFor=async read=>{
+            for(let i=0;i<60;i++){const value=read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,50));}
+            throw Error('Task data reset UI did not load.');
+          };
+          [...document.querySelectorAll('nav button')].find(button=>button.textContent.trim()==='Settings').click();
+          (await waitFor(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Delete all task data'))).click();
+          const field=await waitFor(()=>document.querySelector('dialog input'));
+          const submit=document.querySelector('dialog .delete-button');
+          if(!submit.disabled) throw Error('Reset did not require confirmation.');
+          const before=await window.daymark.apply();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'DELETE');
+          field.dispatchEvent(new Event('input',{bubbles:true}));
+          await waitFor(()=>!submit.disabled);
+          submit.click();
+          await waitFor(()=>!document.querySelector('dialog'));
+          const after=await window.daymark.apply();
+          if(after.records.length||after.tasks.length||after.archivedTasks.length) throw Error('Reset left task data behind.');
+          if(JSON.stringify(before.settings)!==JSON.stringify(after.settings)) throw Error('Reset changed user settings.');
+        })()`);
+        console.log('Offline task reset and typed confirmation passed.');
         console.log('My Day theme sync, expansion, pin, History date picker, task creation, completion, desktop visibility and disabling passed.');
         app.exit(0);
       } catch (error) { console.error(error); app.exit(1); }
@@ -552,7 +590,7 @@ else app.whenReady().then(async()=>{
   tray.setToolTip('Daymark');
   tray.setContextMenu(Menu.buildFromTemplate([
     {label:'Open Daymark',click:showMain},
-    {label:'Widget settings',click:()=>{showMain();main.webContents.send('daymark:show-settings');}},
+    ...(widgetSupported?[{label:'Widget settings',click:()=>{showMain();main.webContents.send('daymark:show-settings');}}]:[]),
     {label:'Quit Daymark',click:()=>app.quit()}
   ]));
   tray.on('click',showMain);
