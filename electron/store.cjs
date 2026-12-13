@@ -50,9 +50,9 @@ function openStore(path) {
     const insert = db.prepare('INSERT OR IGNORE INTO records(id,day,title,category,status) VALUES(?,?,?,?,?)');
     for (const task of active(rows,day)) if (matches(task,day)) insert.run(task.id,day,task.title,task.category,status);
   }
-  const updateCategory = db.prepare('UPDATE records SET category=? WHERE day=? AND id=? AND category<>?');
-  function syncCategory(task, day) {
-    updateCategory.run(task.category,day,task.id,task.category);
+  const updateTaskDetails = db.prepare('UPDATE records SET title=?, category=? WHERE day=? AND id=? AND (title<>? OR category<>?)');
+  function syncTaskDetails(task, day) {
+    updateTaskDetails.run(task.title,task.category,day,task.id,task.title,task.category);
   }
   function reconcile(today) {
     const rows = versions();
@@ -63,7 +63,7 @@ function openStore(path) {
     for (;dateKey(cursor)<=today;cursor.setDate(cursor.getDate()+1)) {
       const key = dateKey(cursor);
       populate(key,rows,key===today?'pending':'incomplete');
-      if(key===today) for(const task of active(rows,today)) syncCategory(task,today);
+      if(key===today) for(const task of active(rows,today)) syncTaskDetails(task,today);
     }
     db.prepare("UPDATE records SET status='incomplete' WHERE day < ? AND status='pending'").run(today);
   }
@@ -90,9 +90,8 @@ function openStore(path) {
       db.prepare("DELETE FROM records WHERE day=? AND id=? AND status='pending'").run(today,task.id);
     } else {
       db.prepare("INSERT OR IGNORE INTO records(id,day,title,category,status) VALUES(?,?,?,?,'pending')").run(task.id,today,task.title,task.category);
-      db.prepare("UPDATE records SET title=? WHERE day=? AND id=? AND status='pending' AND title<>?").run(task.title,today,task.id,task.title);
     }
-    if(!task.archived) syncCategory(task,today);
+    if(!task.archived) syncTaskDetails(task,today);
   }
   function apply(action = {}, today = dateKey()) {
     return transaction(() => {

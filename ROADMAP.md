@@ -30,3 +30,5 @@
 - Daymark 0.4.14 adds reminder intervals of 30 minutes, 1 hour, 2 hours, and 5 hours. Friend sharing is now under Friends → Sharing.
 
 - Friends sharing defaults and per-friend task and progress permissions are supported by the social SQL migration.
+
+- Same-day task renames now update My Day and Today for every completion state while preserving past task names.

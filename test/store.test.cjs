@@ -131,7 +131,7 @@ test('reminder enablement sets a two-hour timer while other settings retain it',
   store.close();
 });
 
-test('same-day category edits update every status and repair stale records without rewriting History',t=>{
+test('same-day title and category edits update every status and repair stale records without rewriting History',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'daymark-category-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const filename=path.join(dir,'workspace.sqlite');
@@ -142,16 +142,23 @@ test('same-day category edits update every status and repair stale records witho
   for(const [i,status] of statuses.entries()){
     const id=ids[i];
     const initial=store.apply({kind:'status',id,day:today,status},today).records.find(row=>row.id===id&&row.day===today);
-    const edited=store.apply({kind:'saveTask',id,task:{...task,title:status,category:'Study'}},today);
-    assert.deepEqual(edited.records.find(row=>row.id===id&&row.day===today),{...initial,category:'Study'});
+    const edited=store.apply({kind:'saveTask',id,task:{...task,title:status+' renamed',category:'Study'}},today);
+    assert.deepEqual(edited.records.find(row=>row.id===id&&row.day===today),{...initial,title:status+' renamed',category:'Study'});
   }
   store.close();
   const db=new (require('node:sqlite').DatabaseSync)(filename);
-  db.prepare('UPDATE records SET category=? WHERE day=?').run('Personal',today);
+  db.prepare('UPDATE records SET title=?, category=? WHERE day=?').run('Old name','Personal',today);
   db.close();
   store=openStore(filename);
   const {records}=store.apply(undefined,today);
-  assert.ok(records.filter(row=>row.day===today).every(row=>row.category==='Study'));
-  assert.ok(records.filter(row=>row.day===yesterday).every(row=>row.category==='Reading'));
+  for(const [i,status] of statuses.entries()){
+    const current=records.find(row=>row.id===ids[i]&&row.day===today);
+    const historical=records.find(row=>row.id===ids[i]&&row.day===yesterday);
+    assert.equal(current.title,status+' renamed');
+    assert.equal(current.category,'Study');
+    assert.equal(current.status,status);
+    assert.equal(historical.title,status);
+    assert.equal(historical.category,'Reading');
+  }
   store.close();
 });
